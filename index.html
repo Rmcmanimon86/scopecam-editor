@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.19</title>
+<title>ScopeCam Editor v0.20</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -41,7 +41,7 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<h1>ScopeCam Editor <small>v0.19</small></h1>
+<h1>ScopeCam Editor <small>v0.20</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -57,7 +57,7 @@ button,select{touch-action:manipulation}
 <div id="viewEditor" class="view-panel" role="tabpanel" aria-labelledby="tabEditor">
 <section>
   <h2>Vertical video preview</h2>
-  <p>Choose two recordings of the same event. Files stay on your device. Align them manually or with audio auto-sync, trim the shared range, preview the vertical collage, then export a split-screen video. Elapsed overlay time uses seconds and tenths.</p>
+  <p>Choose two recordings of the same event. Files stay on your device. Align them manually or with audio auto-sync, trim the shared range, preview the vertical collage, then export a split-screen video. Elapsed overlay time shows seconds on the left, tenths and hundredths on the right.</p>
 </section>
 
 <section id="imports">
@@ -84,7 +84,7 @@ button,select{touch-action:manipulation}
 
     <details open>
       <summary>Automatic synchronization (audio)</summary>
-      <p>Compares the two audio tracks and finds the best alignment. It trims the earlier-starting recording so both begin on the same moment, then resets the export trim range to the shared overlap.</p>
+      <p>Compares the two audio tracks and finds the best alignment. It trims the earlier-starting recording so both begin on the same moment, then resets the export trim range to the shared overlap. iPhone .mov files are handled by demuxing the AAC audio track when the browser cannot decode the container directly.</p>
       <label>Max search window (seconds)
         <input id="autoSyncWindow" type="number" min="5" max="180" step="1" value="60">
       </label>
@@ -370,7 +370,7 @@ for (const id of ['a', 'b']) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.19 diagnostic',
+    'ScopeCam Editor v0.20 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -400,7 +400,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.19-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.20-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -484,12 +484,12 @@ overlayPreview.height = 960;
 stage.append(overlayPreview);
 const captions = [];
 
-/** Format elapsed time as SS:t (seconds : tenths). */
+/** Format elapsed time as SS:th (seconds : tenths+hundredths). */
 function formatElapsed(seconds) {
   const safe = Math.max(0, seconds);
   const whole = Math.floor(safe);
-  const tenths = Math.floor((safe - whole) * 10 + 1e-9);
-  return String(whole).padStart(2, '0') + ':' + String(tenths);
+  const hundredths = Math.floor((safe - whole) * 100 + 1e-9);
+  return String(whole).padStart(2, '0') + ':' + String(hundredths).padStart(2, '0');
 }
 
 function overlaySettings() {
@@ -998,6 +998,205 @@ async function decodeAudioDataFromFile(file) {
   }
 }
 
+async function decodeAudioDataFromArrayBuffer(ab, mimeHint) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('Web Audio is not available in this browser.');
+  const ctx = new AC();
+  try {
+    await ctx.resume().catch(() => {});
+    return await ctx.decodeAudioData(ab.slice(0));
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+function loadScriptOnce(src, globalName) {
+  if (globalName && globalThis[globalName]) return Promise.resolve(globalThis[globalName]);
+  if (!loadScriptOnce._pending) loadScriptOnce._pending = new Map();
+  if (loadScriptOnce._pending.has(src)) return loadScriptOnce._pending.get(src);
+  const p = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    s.onload = () => resolve(globalName ? globalThis[globalName] : true);
+    s.onerror = () => reject(new Error('Failed to load ' + src));
+    document.head.appendChild(s);
+  });
+  loadScriptOnce._pending.set(src, p);
+  return p;
+}
+
+async function loadMp4Box() {
+  const MP4Box = await loadScriptOnce('mp4box.min.js', 'MP4Box');
+  if (!MP4Box || !MP4Box.createFile) throw new Error('MP4Box library unavailable.');
+  return MP4Box;
+}
+
+const AAC_SAMPLE_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+
+function aacFreqIndex(sampleRate) {
+  let best = 3;
+  let bestDiff = Infinity;
+  for (let i = 0; i < AAC_SAMPLE_RATES.length; i++) {
+    const d = Math.abs(AAC_SAMPLE_RATES[i] - sampleRate);
+    if (d < bestDiff) {
+      bestDiff = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function makeAdtsFrame(aacPayload, sampleRate, channels, objectType = 2) {
+  const len = aacPayload.byteLength + 7;
+  const freqIndex = aacFreqIndex(sampleRate);
+  const ch = Math.max(1, Math.min(7, channels || 2));
+  const header = new Uint8Array(7);
+  header[0] = 0xff;
+  header[1] = 0xf1;
+  header[2] = (((objectType - 1) & 0x03) << 6) | ((freqIndex & 0x0f) << 2) | ((ch >> 2) & 0x01);
+  header[3] = ((ch & 0x03) << 6) | ((len >> 11) & 0x03);
+  header[4] = (len >> 3) & 0xff;
+  header[5] = ((len & 0x07) << 5) | 0x1f;
+  header[6] = 0xfc;
+  const out = new Uint8Array(len);
+  out.set(header, 0);
+  out.set(aacPayload, 7);
+  return out;
+}
+
+function trackLooksLikeAac(track) {
+  const codec = String(track.codec || track.codecid || '').toLowerCase();
+  return codec.includes('mp4a') || codec.includes('aac') || track.audio;
+}
+
+/** Demux AAC from MP4/MOV (works for iPhone HEVC+.mov where playback decode often fails). */
+async function extractAacAdtsFromContainer(file, maxSeconds) {
+  const MP4Box = await loadMp4Box();
+  const ab = await file.arrayBuffer();
+  const buffer = ab.slice(0);
+  buffer.fileStart = 0;
+
+  return new Promise((resolve, reject) => {
+    const mp4 = MP4Box.createFile();
+    let settled = false;
+    let audioTrackId = null;
+    let sampleRate = 48000;
+    let channels = 2;
+    let objectType = 2;
+    let timescale = 1;
+    const frames = [];
+    let maxCts = 0;
+    let reachedEnd = false;
+
+    const fail = err => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+    const succeed = data => {
+      if (settled) return;
+      settled = true;
+      resolve(data);
+    };
+
+    function finish() {
+      if (settled) return;
+      if (!frames.length) {
+        fail(new Error('Demux produced no AAC frames.'));
+        return;
+      }
+      let total = 0;
+      for (const f of frames) total += f.byteLength;
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const f of frames) {
+        out.set(f, offset);
+        offset += f.byteLength;
+      }
+      succeed({ adts: out.buffer, sampleRate, channels, frameCount: frames.length });
+    }
+
+    mp4.onError = e => fail(new Error('MP4 demux error: ' + (e && e.message ? e.message : e)));
+    mp4.onReady = info => {
+      const track = (info.tracks || []).find(t => t.audio || t.type === 'audio' || trackLooksLikeAac(t));
+      if (!track || !track.audio) {
+        fail(new Error('No AAC/audio track found in container.'));
+        return;
+      }
+      audioTrackId = track.id;
+      timescale = track.timescale || info.timescale || 1;
+      sampleRate = track.audio.sample_rate || track.audio.samplerate || sampleRate;
+      channels = track.audio.channel_count || track.audio.channels || channels;
+      const codec = String(track.codec || '');
+      const m = codec.match(/mp4a\.40\.(\d+)/i);
+      if (m) objectType = Number(m[1]) || 2;
+      maxCts = Math.floor(Math.max(0.5, maxSeconds) * timescale);
+      mp4.setExtractionOptions(audioTrackId, null, { nbSamples: 500 });
+      mp4.start();
+    };
+
+    mp4.onSamples = (id, user, samples) => {
+      if (id !== audioTrackId || settled || !samples || !samples.length) return;
+      for (const sample of samples) {
+        if (maxCts && sample.cts > maxCts) {
+          reachedEnd = true;
+          break;
+        }
+        const payload = sample.data instanceof Uint8Array
+          ? sample.data
+          : new Uint8Array(sample.data.buffer, sample.data.byteOffset, sample.data.byteLength);
+        if (payload.byteLength) frames.push(makeAdtsFrame(payload, sampleRate, channels, objectType));
+      }
+      try {
+        mp4.releaseUsedSamples(id, samples[samples.length - 1].number);
+      } catch (e) {}
+      if (reachedEnd) {
+        try { mp4.stop(); } catch (e) {}
+        finish();
+      }
+    };
+
+    try {
+      mp4.appendBuffer(buffer);
+      mp4.flush();
+      // Samples are usually emitted during append/flush; finalize shortly after.
+      setTimeout(() => {
+        if (!settled) finish();
+      }, 100);
+    } catch (e) {
+      fail(e);
+    }
+  });
+}
+
+async function decodeAudioViaContainerDemux(file, maxSeconds, onStatus) {
+  if (onStatus) onStatus(`Demuxing audio track from “${file.name}” (iPhone/MOV-friendly)…`);
+  const { adts, frameCount } = await extractAacAdtsFromContainer(file, maxSeconds);
+  if (onStatus) onStatus(`Decoding ${frameCount} demuxed AAC frames from “${file.name}”…`);
+  try {
+    return await decodeAudioDataFromArrayBuffer(adts, 'audio/aac');
+  } catch (e) {
+    // Some browsers want an explicit AAC blob type.
+    const typed = await new Blob([adts], { type: 'audio/aac' }).arrayBuffer();
+    return await decodeAudioDataFromArrayBuffer(typed, 'audio/aac');
+  }
+}
+
+function likelyContainerNeedsDemux(file) {
+  const name = (file.name || '').toLowerCase();
+  const type = (file.type || '').toLowerCase();
+  return (
+    name.endsWith('.mov') ||
+    name.endsWith('.mp4') ||
+    name.endsWith('.m4v') ||
+    name.endsWith('.m4a') ||
+    type.includes('quicktime') ||
+    type.includes('mp4') ||
+    type.includes('mpeg')
+  );
+}
+
 async function waitForMediaMetadata(media) {
   if (media.readyState >= 1 && Number.isFinite(media.duration)) return;
   await new Promise((resolve, reject) => {
@@ -1218,36 +1417,47 @@ async function decodeAudioViaElement(file, maxSeconds) {
   }
 }
 
-async function decodeFileAudio(file, maxSeconds = 60, onFallback) {
+async function decodeFileAudio(file, maxSeconds = 60, onStatus) {
+  const errors = [];
   try {
     return await decodeAudioDataFromFile(file);
   } catch (directErr) {
-    if (onFallback) onFallback(file, directErr);
-    try {
-      return await decodeAudioViaElement(file, maxSeconds);
-    } catch (fallbackErr) {
-      const direct = directErr && (directErr.message || String(directErr));
-      const fallback = fallbackErr && (fallbackErr.message || String(fallbackErr));
-      throw new Error(
-        `Decoding failed for “${file.name}”. ${direct}` +
-        (fallback ? ` Fallback extract also failed: ${fallback}` : '') +
-        ' Use a file with an AAC/MP3 audio track, or sync manually.'
+    errors.push('direct: ' + (directErr && directErr.message ? directErr.message : directErr));
+    if (onStatus) {
+      onStatus(
+        `Browser could not decode “${file.name}” directly (${directErr && directErr.message ? directErr.message : directErr}). Trying container demux…`
       );
     }
+  }
+
+  if (likelyContainerNeedsDemux(file)) {
+    try {
+      return await decodeAudioViaContainerDemux(file, maxSeconds, onStatus);
+    } catch (demuxErr) {
+      errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
+      if (onStatus) {
+        onStatus(
+          `Demux failed for “${file.name}”. Trying playback extract (can take up to ~${Math.ceil(maxSeconds)}s)…`
+        );
+      }
+    }
+  }
+
+  try {
+    if (onStatus) onStatus(`Extracting audio by playing “${file.name}”…`);
+    return await decodeAudioViaElement(file, maxSeconds);
+  } catch (fallbackErr) {
+    errors.push('playback: ' + (fallbackErr && fallbackErr.message ? fallbackErr.message : fallbackErr));
+    throw new Error(
+      `Could not read audio from “${file.name}”. ${errors.join(' | ')}. ` +
+      'iPhone .mov files need an AAC audio track; try Safari if this browser cannot demux, or sync manually.'
+    );
   }
 }
 
 async function findAudioOffsets(fileA, fileB, windowSeconds, onStatus) {
-  const noteFallback = (file, err) => {
-    if (onStatus) {
-      onStatus(
-        `Direct audio decode failed for “${file.name}” (${err && err.message ? err.message : err}). ` +
-        'Extracting audio by playing the clip…'
-      );
-    }
-  };
-  const bufA = await decodeFileAudio(fileA, windowSeconds + 2, noteFallback);
-  const bufB = await decodeFileAudio(fileB, windowSeconds + 2, noteFallback);
+  const bufA = await decodeFileAudio(fileA, windowSeconds + 2, onStatus);
+  const bufB = await decodeFileAudio(fileB, windowSeconds + 2, onStatus);
   const targetRate = 4000;
   const rawA = downsample(monoFromBuffer(bufA), bufA.sampleRate, targetRate);
   const rawB = downsample(monoFromBuffer(bufB), bufB.sampleRate, targetRate);
