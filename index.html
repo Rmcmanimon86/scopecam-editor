@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.37</title>
+<title>ScopeCam Editor v0.38</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.37-LIVE · AUTOSYNC NO IDB PARK</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.38-LIVE · KEEP MEMORY BUFFER</div>
 
-<h1>ScopeCam Editor <small>v0.37</small></h1>
+<h1>ScopeCam Editor <small>v0.38</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -522,6 +522,12 @@ function openSessionDb() {
 async function persistClip(id) {
   const s = states[id];
   if (!s?.file) return;
+  // Safari: writing very large Blobs into IndexedDB can make later reads of the
+  // same in-memory Blob throw NotFoundError ("The object can not be found here").
+  if ((s.file.size || 0) > 48 * 1048576) {
+    sessionStorage.setItem(SESSION_FLAG, '1');
+    return;
+  }
   try {
     const db = await openSessionDb();
     await new Promise((resolve, reject) => {
@@ -677,12 +683,13 @@ async function loadImportFromPicker(id, picked) {
       updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… ${pct}%`);
     });
 
-    // One durable Blob. Drop the temporary ArrayBuffer so Safari only keeps one full copy.
+    // Keep the import ArrayBuffer — Safari often fails blob.arrayBuffer() on ~300MB MOVs
+    // with NotFoundError ("The object can not be found here").
     const memBlob = new Blob([ab], { type });
     memBlob.name = name;
     s.file = memBlob;
-    s.buffer = null;
-    s.bufferPromise = null;
+    s.buffer = ab;
+    s.bufferPromise = Promise.resolve(ab);
     if (typeof decodedAudio !== 'undefined') decodedAudio[id] = null;
     s.url = URL.createObjectURL(memBlob);
     v.src = s.url;
@@ -708,32 +715,34 @@ async function loadImportFromPicker(id, picked) {
   }
 }
 
-/** Working ArrayBuffer for demux/decode. Never slice() a second full-file copy. */
+/** Working ArrayBuffer for demux/decode. Prefer the import-time buffer (Safari-safe). */
 async function getWorkingArrayBuffer(fileState, onStatus) {
-  if (!fileState || !fileState.file) {
-    throw new Error(
-      'Missing clip “' +
-      ((fileState && fileState.file && fileState.file.name) || 'video') +
-      '”. Re-choose the file and wait for import to finish.'
-    );
+  const name = (fileState && fileState.file && fileState.file.name) || 'video';
+  if (!fileState || (!fileState.file && !fileState.buffer)) {
+    throw new Error('Missing clip “' + name + '”. Re-choose the file and wait for import to finish.');
   }
+  // Keep the master buffer intact. MP4Box/decodeAudioData may detach their argument,
+  // so hand them a slice and leave fileState.buffer available for the next operation.
   if (fileState.buffer && typeof fileState.buffer.byteLength === 'number' && fileState.buffer.byteLength > 0) {
-    const buf = fileState.buffer;
-    // Transfer ownership — caller / MP4Box may detach. Preview keeps using the Blob URL.
-    fileState.buffer = null;
-    fileState.bufferPromise = null;
-    return buf;
+    if (onStatus) onStatus('Preparing “' + name + '” for audio analysis…');
+    await yieldToBrowser(20);
+    return fileState.buffer.slice(0);
   }
-  if (onStatus) onStatus('Reading “' + (fileState.file.name || 'video') + '” for audio analysis…');
-  // Blob.arrayBuffer() allocates one working copy; we do this for only one clip at a time.
+  if (onStatus) onStatus('Reading “' + name + '” for audio analysis…');
+  // Avoid blob.arrayBuffer() on iOS — it throws NotFoundError on large MOVs.
+  // FileReader is the reliable path when the import buffer was dropped.
   try {
-    return await fileState.file.arrayBuffer();
-  } catch (e) {
-    const msg = (e && e.message) ? e.message : String(e);
-    throw new Error(
-      'Could not read “' + (fileState.file.name || 'video') + '” (' + msg + '). ' +
-      'Re-import the clip and try Auto-sync again with fewer Safari tabs open.'
-    );
+    return await readBlobAsArrayBuffer(fileState.file);
+  } catch (e1) {
+    try {
+      return await fileState.file.arrayBuffer();
+    } catch (e2) {
+      const msg = (e1 && e1.message) || (e2 && e2.message) || String(e1 || e2);
+      throw new Error(
+        'Could not read “' + name + '” (' + msg + '). ' +
+        'Re-import the clip (wait until status says ready for auto-sync) and try again.'
+      );
+    }
   }
 }
 
@@ -875,7 +884,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.37 diagnostic',
+    'ScopeCam Editor v0.38 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -915,7 +924,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.37-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.38-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2563,6 +2572,10 @@ $('autoSync').onclick = async () => {
     updateFileInfo('b');
     return;
   }
+  if (!states.a.buffer || !states.a.buffer.byteLength || !states.b.buffer || !states.b.buffer.byteLength) {
+    status.textContent = 'Clips are missing their import buffers (needed on iPhone). Re-import both videos, wait until each says ready for auto-sync, then try again.';
+    return;
+  }
   const windowSeconds = Math.max(5, Math.min(120, Number($('autoSyncWindow').value) || 45));
   const btn = $('autoSync');
   btn.disabled = true;
@@ -2571,10 +2584,9 @@ $('autoSync').onclick = async () => {
   status.textContent = 'Pausing previews for low-memory audio analysis (clips stay saved)…';
   const endSync = beginSuppressFileChanges();
   try {
-    // Keep Blobs in memory; only detach video decoders for headroom.
+    // Keep Blobs + import buffers in memory; only detach video decoders for headroom.
+    // Do not persistClip() here — Safari large-Blob IDB writes can invalidate live clips.
     sessionStorage.setItem('scopecam-last-autosync', 'started:' + Date.now());
-    try { await persistClip('a'); } catch (e) {}
-    try { await persistClip('b'); } catch (e) {}
     detachPreviewDecoders();
     updateFileInfo('a', 'Paused for audio analysis — file still loaded.');
     updateFileInfo('b', 'Paused for audio analysis — file still loaded.');
