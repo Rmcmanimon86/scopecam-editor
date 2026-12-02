@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.24</title>
+<title>ScopeCam Editor v0.25</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,7 +52,7 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<h1>ScopeCam Editor <small>v0.24</small></h1>
+<h1>ScopeCam Editor <small>v0.25</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -74,7 +74,7 @@ button,select{touch-action:manipulation}
 
 <section id="imports">
   <h2>Import recordings</h2>
-  <p>Large iPhone clips can take a while for the browser to finish importing before the preview appears. The first Auto-sync copies each clip into memory (safe for iPhone files) and keeps them in this session even if the file picker clears.</p>
+  <p>Large iPhone clips can take a while for the browser to finish importing before the preview appears. Files stay in this session even if the file picker clears. Auto-sync reads a separate copy of each file for audio analysis and does not reload your previews.</p>
   <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
   <p id="aInfo" class="file-info" role="status">No file selected.</p>
   <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
@@ -348,9 +348,9 @@ function updateFileInfo(id) {
     return;
   }
   const ready = Number.isFinite($('v' + id).duration);
-  const mem = s.materialized ? ' · ready for sync' : '';
   info.textContent = `${s.file.name} · ${formatBytes(s.file.size)}` +
-    (ready ? ` · ${$('v' + id).duration.toFixed(1)} s loaded` : ' · loading preview…') + mem;
+    (ready ? ` · ${$('v' + id).duration.toFixed(1)} s loaded` : ' · loading preview…') +
+    (s.buffer ? ' · sync data cached' : '');
 }
 
 /** Put our session File back into the picker so the UI does not show “No file chosen”. */
@@ -361,7 +361,6 @@ function reflectFileInInput(id, file) {
   try {
     reflectingInputs.add(id);
     const dt = new DataTransfer();
-    // DataTransfer requires a real File, not a plain Blob.
     const asFile = file instanceof File
       ? file
       : new File([file], file.name || 'video.mp4', { type: file.type || 'video/mp4' });
@@ -374,7 +373,6 @@ function reflectFileInInput(id, file) {
   }
 }
 
-/** Fast preview handle — still file-backed until materializeImport copies bytes into memory. */
 function adoptImportedFile(picked) {
   const type = picked.type || 'video/mp4';
   try {
@@ -390,76 +388,44 @@ function adoptImportedFile(picked) {
 }
 
 /**
- * Copy import bytes into a memory-backed File.
- * Must detach <video> first: reading arrayBuffer while a file-backed blob URL is open
- * can unload/clear the preview on iOS/Safari (looks like the upload was deleted).
+ * Read import bytes for audio sync WITHOUT detaching the preview <video>.
+ * Uses fetch(blobURL) so we do not call file.arrayBuffer() on the same handle
+ * the media element is using (that combination was wiping previews).
  */
-async function materializeImport(id, onStatus) {
-  const s = states[id];
-  const v = $('v' + id);
-  if (!s?.file) throw new Error('No file loaded for Video ' + id.toUpperCase());
-  if (s.materialized && s.buffer) {
-    reflectFileInInput(id, s.file);
-    return s.buffer.slice(0);
-  }
-  if (s.materializePromise) return s.materializePromise;
-
-  s.materializePromise = (async () => {
-    const name = s.file.name || 'video.mp4';
-    const type = s.file.type || 'video/mp4';
-    const size = s.file.size;
-    if (onStatus) onStatus(`Copying “${name}” (${formatBytes(size)}) into memory for safe sync…`);
-
-    v.pause();
-    const resumeAt = Number.isFinite(v.currentTime) ? v.currentTime : 0;
-    // Release the file-backed object URL before reading bytes.
-    if (s.url) {
-      URL.revokeObjectURL(s.url);
-      s.url = null;
-    }
-    v.removeAttribute('src');
-    v.load();
-    await new Promise(r => setTimeout(r, 40));
-
-    let ab = s.buffer;
-    if (!ab) {
-      ab = await s.file.arrayBuffer();
-      s.buffer = ab;
-    }
-    const memFile = new File([ab], name, { type, lastModified: Date.now() });
-    s.file = memFile;
-    s.materialized = true;
-    s.bufferPromise = Promise.resolve(ab);
-    reflectFileInInput(id, memFile);
-
-    s.url = URL.createObjectURL(memFile);
-    v.src = s.url;
-    await waitForMediaMetadata(v);
-    if (resumeAt > 0.05 && Number.isFinite(v.duration) && resumeAt < v.duration) {
-      try { v.currentTime = resumeAt; } catch (e) {}
-    }
-    layout();
-    updateFileInfo(id);
-    if (onStatus) onStatus(`“${name}” is ready for sync.`);
-    return ab.slice(0);
-  })().catch(err => {
-    s.materializePromise = null;
-    throw err;
-  });
-
-  return s.materializePromise;
-}
-
 async function getCachedArrayBuffer(fileState, onStatus) {
   if (fileState.buffer) return fileState.buffer.slice(0);
-  // Prefer full materialize path when we have a state id context via fileState.id
-  if (fileState.id) return materializeImport(fileState.id, onStatus);
   if (!fileState.bufferPromise) {
     fileState.bufferPromise = (async () => {
-      if (onStatus) {
-        onStatus(`Reading “${fileState.file.name}” (${formatBytes(fileState.file.size)}) into memory…`);
+      const name = (fileState.file && fileState.file.name) || 'video';
+      const size = (fileState.file && fileState.file.size) || 0;
+      if (onStatus) onStatus(`Reading “${name}” (${formatBytes(size)}) for audio sync…`);
+      let ab = null;
+      if (fileState.url) {
+        try {
+          const res = await fetch(fileState.url);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          ab = await res.arrayBuffer();
+        } catch (fetchErr) {
+          // Fall through to FileReader / arrayBuffer.
+          ab = null;
+        }
       }
-      const ab = await fileState.file.arrayBuffer();
+      if (!ab && fileState.file) {
+        // Read a slice copy via FileReader — avoid file.arrayBuffer() on the
+        // same Blob the preview <video> is using.
+        const copy = fileState.file.slice(0, fileState.file.size, fileState.file.type || 'application/octet-stream');
+        if (typeof FileReader !== 'undefined') {
+          ab = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+            reader.readAsArrayBuffer(copy);
+          });
+        } else {
+          ab = await copy.arrayBuffer();
+        }
+      }
+      if (!ab) throw new Error('Could not read file bytes for “' + name + '”.');
       fileState.buffer = ab;
       return ab;
     })().catch(err => {
@@ -467,28 +433,24 @@ async function getCachedArrayBuffer(fileState, onStatus) {
       throw err;
     });
   }
-  const ab = await fileState.bufferPromise;
-  return ab.slice(0);
+  return (await fileState.bufferPromise).slice(0);
 }
 
-async function ensurePreviewSource(id, force = false) {
+async function ensurePreviewSource(id) {
   const s = states[id];
   const v = $('v' + id);
   if (!s?.file) return false;
-  const broken = force || !v.src || !!v.error || v.networkState === 3 ||
-    v.readyState === 0 || !Number.isFinite(v.duration);
-  if (!broken) {
+  // Only repair when the element is actually broken — never revoke a working preview.
+  if (!v.error && v.currentSrc && Number.isFinite(v.duration)) {
     reflectFileInInput(id, s.file);
     return true;
   }
+  if (!s.url) s.url = URL.createObjectURL(s.file);
   v.pause();
-  if (s.url) URL.revokeObjectURL(s.url);
-  s.url = URL.createObjectURL(s.file);
   v.src = s.url;
   try {
     await waitForMediaMetadata(v);
     reflectFileInInput(id, s.file);
-    layout();
     updateFileInfo(id);
     return true;
   } catch (e) {
@@ -502,8 +464,7 @@ for (const id of ['a', 'b']) {
   const s = states[id] = {
     id,
     file: null, url: null, events: [], played: false,
-    buffer: null, bufferPromise: null,
-    materialized: false, materializePromise: null
+    buffer: null, bufferPromise: null
   };
 
   function render() {
@@ -546,7 +507,7 @@ for (const id of ['a', 'b']) {
       return;
     }
     // Ignore echo from reflectFileInInput when it is the same session file.
-    if (s.file && s.file.name === f.name && s.file.size === f.size && s.materialized) {
+    if (s.file && s.file.name === f.name && s.file.size === f.size && s.url) {
       return;
     }
     v.pause();
@@ -556,8 +517,6 @@ for (const id of ['a', 'b']) {
     s.file = adoptImportedFile(f);
     s.buffer = null;
     s.bufferPromise = null;
-    s.materialized = false;
-    s.materializePromise = null;
     s.events = [];
     s.played = false;
     s.url = URL.createObjectURL(s.file);
@@ -585,7 +544,7 @@ for (const id of ['a', 'b']) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.24 diagnostic',
+    'ScopeCam Editor v0.25 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -615,7 +574,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.24-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.25-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1283,7 +1242,7 @@ for (const id of ['a', 'b']) {
     if (reflectingInputs.has(id)) return;
     // Ignore empty change events some browsers fire when the picker is cleared.
     if (!$(id).files[0]) return;
-    if (states[id].materialized && states[id].file &&
+    if (states[id].file && states[id].url &&
         states[id].file.name === $(id).files[0].name &&
         states[id].file.size === $(id).files[0].size) {
       return;
@@ -2044,28 +2003,29 @@ $('autoSync').onclick = async () => {
     status.textContent = 'Choose both videos first.';
     return;
   }
+  if (!Number.isFinite(va.duration) || !Number.isFinite(vb.duration)) {
+    status.textContent = 'Wait until both videos finish loading metadata.';
+    return;
+  }
   const windowSeconds = Math.max(5, Math.min(180, Number($('autoSyncWindow').value) || 60));
   const btn = $('autoSync');
   btn.disabled = true;
-  status.textContent = 'Preparing videos for sync…';
+  // Pause only — do not clear/reload preview sources during sync.
+  va.pause();
+  vb.pause();
+  status.textContent = 'Analyzing audio…';
   try {
     await new Promise(r => setTimeout(r, 30));
-    // Detach → copy into memory → reattach BEFORE analyzing audio.
-    // Skipping this is what made the first sync look like it deleted the uploads.
-    await materializeImport('a', msg => { status.textContent = msg; });
-    await materializeImport('b', msg => { status.textContent = msg; });
-    if (!Number.isFinite(va.duration) || !Number.isFinite(vb.duration)) {
-      status.textContent = 'Videos reloaded after copy, but metadata is not ready yet. Try Auto-sync again.';
-      return;
-    }
-    status.textContent = 'Analyzing audio…';
     const result = await findAudioOffsets(
       states.a,
       states.b,
       windowSeconds,
       msg => { status.textContent = msg; }
     );
-    await Promise.all([ensurePreviewSource('a', true), ensurePreviewSource('b', true)]);
+    // Previews were left alone; only seek/apply offsets.
+    if (!Number.isFinite(va.duration) || !Number.isFinite(vb.duration)) {
+      await Promise.all([ensurePreviewSource('a'), ensurePreviewSource('b')]);
+    }
     applyOffsets(Number(result.offsetA.toFixed(3)), Number(result.offsetB.toFixed(3)));
     const lagMsg = result.offsetA >= result.offsetB
       ? `trimmed ${result.offsetA.toFixed(3)} s from Video A`
@@ -2078,8 +2038,8 @@ $('autoSync').onclick = async () => {
     updateFileInfo('b');
   } catch (e) {
     await Promise.all([
-      ensurePreviewSource('a', true).catch(() => false),
-      ensurePreviewSource('b', true).catch(() => false)
+      ensurePreviewSource('a').catch(() => false),
+      ensurePreviewSource('b').catch(() => false)
     ]);
     status.textContent = 'Auto-sync failed: ' + (e.message || e);
   } finally {
