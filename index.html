@@ -1,0 +1,1241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ScopeCam Editor v0.18</title>
+<style>
+*{box-sizing:border-box}
+body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
+section{background:#22272d;padding:16px;border-radius:14px;margin:14px 0}
+h1{font-size:29px}
+h2{font-size:19px}
+small,p{color:#c1c7ce}
+button,input{font:inherit;max-width:100%;margin:8px 0}
+button{background:#a7c5b0;color:#14221a;border:0;padding:12px;border-radius:8px}
+video{display:block;width:100%;max-height:320px;background:#08090a;border-radius:8px;margin:12px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#c1c7ce}
+label{display:block}
+#stage{aspect-ratio:9/16;max-width:360px;margin:auto;background:#000;display:flex;flex-direction:column;overflow:hidden;border-radius:10px;position:relative}
+#stage video{width:100%;min-height:0;max-height:none;margin:0;border-radius:0;object-fit:contain;flex:none}
+select{font:inherit;margin:8px}
+body.expanded #stage{max-width:min(95vw,65vh);width:100%}
+body.expanded #preview{position:fixed;inset:0;z-index:10;overflow:auto;margin:0;border-radius:0}
+button:disabled{opacity:.45}
+a{display:inline-block;padding:12px}
+a[hidden]{display:none}
+button,select{touch-action:manipulation}
+#stage .pane{position:relative;overflow:hidden;flex:none;width:100%;background:#000}
+#stage .pane video{height:100%;width:100%;transform-origin:center}
+.framing input{width:100%}
+.framing label{margin-top:8px}
+#overlayPreview{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
+#overlayControls input[type=text]{width:100%;background:#14171b;color:#eee;border:1px solid #555;padding:8px;border-radius:6px}
+#overlayControls fieldset{border:1px solid #555;border-radius:8px;margin:10px 0}
+#autoSyncStatus{min-height:1.4em}
+</style>
+</head>
+<body>
+<h1>ScopeCam Editor <small>v0.18</small></h1>
+<p>Two cameras. One seamless video.</p>
+
+<section>
+  <h2>Vertical video preview</h2>
+  <p>Choose two recordings of the same event. Files stay on your device. Align them manually or with audio auto-sync, trim the shared range, preview the vertical collage, then export a split-screen video. Elapsed overlay time uses seconds and hundredths.</p>
+</section>
+
+<section id="imports">
+  <h2>Import recordings</h2>
+  <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
+  <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
+</section>
+
+<section id="preview">
+  <h2>9:16 preview</h2>
+  <button id="fullPreview">Expand preview</button>
+  <div id="stage"></div>
+  <div>
+    <button id="masterPlay">Play both</button>
+    <button id="masterPause">Pause both</button>
+    <label>Preview audio
+      <select id="audio">
+        <option value="none">Both muted</option>
+        <option value="a">Top only</option>
+        <option value="b">Bottom only</option>
+      </select>
+    </label>
+    <label>Shared timeline <input id="timeline" type="range" min="0" max="0" step="0.01" value="0" disabled style="width:100%"></label>
+
+    <details open>
+      <summary>Automatic synchronization (audio)</summary>
+      <p>Compares the two audio tracks and finds the best alignment. It trims the earlier-starting recording so both begin on the same moment, then resets the export trim range to the shared overlap.</p>
+      <label>Max search window (seconds)
+        <input id="autoSyncWindow" type="number" min="5" max="180" step="1" value="60">
+      </label>
+      <button id="autoSync">Auto-sync from audio</button>
+      <p id="autoSyncStatus" role="status"></p>
+    </details>
+
+    <details open>
+      <summary>Manual synchronization</summary>
+      <p>Enter the number of seconds to trim off the beginning of either video to align the recordings. Changing either value resets the shared trim range.</p>
+      <label>Trim beginning of Video A (seconds) <input id="offsetA" type="number" min="0" step="0.01" value="0"></label>
+      <label>Trim beginning of Video B (seconds) <input id="offsetB" type="number" min="0" step="0.01" value="0"></label>
+      <button id="applyOffsets">Apply adjustments</button>
+      <button id="resetOffsets">Reset adjustments</button>
+      <p id="offsetStatus" role="status"></p>
+    </details>
+
+    <details open>
+      <summary>Trim export range</summary>
+      <label>Start (seconds) <input id="trimStart" type="number" min="0" step="0.1" value="0" disabled></label>
+      <label>End (seconds) <input id="trimEnd" type="number" min="0" step="0.1" value="0" disabled></label>
+      <button id="markStart">Set start at playhead</button>
+      <button id="markEnd">Set end at playhead</button>
+      <button id="resetTrim">Reset trim</button>
+      <p id="trimInfo"></p>
+    </details>
+
+    <p id="clock">0.0 / 0.0 s</p>
+    <p id="transport" role="status">Choose two videos.</p>
+  </div>
+
+  <label>Layout
+    <select id="layout">
+      <option value="50">50/50</option>
+      <option value="60">60/40</option>
+      <option value="40">40/60</option>
+    </select>
+  </label>
+  <label>Top framing
+    <select id="fitA">
+      <option value="contain">Fit</option>
+      <option value="cover">Fill</option>
+    </select>
+  </label>
+  <label>Bottom framing
+    <select id="fitB">
+      <option value="contain">Fit</option>
+      <option value="cover">Fill</option>
+    </select>
+  </label>
+  <button id="swap">Swap top and bottom</button>
+  <button id="resetFrame">Reset framing</button>
+
+  <div class="framing">
+    <h2>Top framing</h2>
+    <label>Zoom <output id="zoomAVal"></output><input id="zoomA" type="range" min="1" max="3" step="0.05" value="1"></label>
+    <label>Horizontal position <output id="xAVal"></output><input id="xA" type="range" min="-50" max="50" step="1" value="0"></label>
+    <label>Vertical position <output id="yAVal"></output><input id="yA" type="range" min="-50" max="50" step="1" value="0"></label>
+    <h2>Bottom framing</h2>
+    <label>Zoom <output id="zoomBVal"></output><input id="zoomB" type="range" min="1" max="3" step="0.05" value="1"></label>
+    <label>Horizontal position <output id="xBVal"></output><input id="xB" type="range" min="-50" max="50" step="1" value="0"></label>
+    <label>Vertical position <output id="yBVal"></output><input id="yB" type="range" min="-50" max="50" step="1" value="0"></label>
+  </div>
+
+  <details id="overlayControls">
+    <summary>Overlay setup — text, information and timed captions</summary>
+    <label style="background:#35463d;padding:12px;border-radius:8px;font-weight:bold"><input type="checkbox" id="ovOn"> Enable overlays</label>
+    <p id="ovStatus" role="status">Overlays disabled</p>
+    <label>Placement
+      <select id="ovPlace">
+        <option value="divider">Video divider</option>
+        <option value="top">Top</option>
+        <option value="bottom">Bottom</option>
+      </select>
+    </label>
+    <fieldset>
+      <legend>Timed captions</legend>
+      <p>Optional standalone caption at a chosen time on the shared timeline after clip start points.</p>
+      <label>Caption <input type="text" id="captionText" maxlength="100"></label>
+      <label>Start (seconds) <input type="number" id="captionStart" min="0" step="0.1" value="0"></label>
+      <label>End (seconds) <input type="number" id="captionEnd" min="0" step="0.1" value="3"></label>
+      <button type="button" id="captionAdd">Add caption</button>
+      <label><input type="checkbox" id="captionVisible" checked> Show timed captions</label>
+      <label>Caption horizontal position (%) <input id="captionX" type="range" min="0" max="100" value="50"></label>
+      <label>Caption vertical position (%) <input id="captionY" type="range" min="0" max="100" value="97"></label>
+      <button type="button" id="captionReset">Reset caption position</button>
+      <div id="captionList"></div>
+      <p id="captionStatus" role="status"></p>
+    </fieldset>
+    <fieldset>
+      <legend>Title</legend>
+      <label><input type="checkbox" id="ov_title_on" checked> Show title</label>
+      <label>Text <input type="text" id="ov_title_text" maxlength="80" value="Event title"></label>
+    </fieldset>
+    <fieldset>
+      <legend>Subtitle</legend>
+      <label><input type="checkbox" id="ov_subtitle_on" checked> Show subtitle</label>
+      <label>Text <input type="text" id="ov_subtitle_text" maxlength="80" value=""></label>
+    </fieldset>
+    <fieldset>
+      <legend>Field 1</legend>
+      <label><input type="checkbox" id="ov_one_on" checked> Show field 1</label>
+      <label>Label <input type="text" id="ov_one_label" maxlength="24" value="Field 1"></label>
+      <label>Content type
+        <select id="ov_one_type">
+          <option value="static">Static text</option>
+          <option value="elapsed">Elapsed video time</option>
+        </select>
+      </label>
+      <label>Text <input type="text" id="ov_one_text" maxlength="80" value=""></label>
+    </fieldset>
+    <fieldset>
+      <legend>Field 2</legend>
+      <label><input type="checkbox" id="ov_two_on" checked> Show field 2</label>
+      <label>Label <input type="text" id="ov_two_label" maxlength="24" value="Field 2"></label>
+      <label>Content type
+        <select id="ov_two_type">
+          <option value="static">Static text</option>
+          <option value="elapsed">Elapsed video time</option>
+        </select>
+      </label>
+      <label>Text <input type="text" id="ov_two_text" maxlength="80" value=""></label>
+    </fieldset>
+    <fieldset>
+      <legend>Field 3</legend>
+      <label><input type="checkbox" id="ov_three_on" checked> Show field 3</label>
+      <label>Label <input type="text" id="ov_three_label" maxlength="24" value="Field 3"></label>
+      <label>Content type
+        <select id="ov_three_type">
+          <option value="static">Static text</option>
+          <option value="elapsed">Elapsed video time</option>
+        </select>
+      </label>
+      <label>Text <input type="text" id="ov_three_text" maxlength="80" value=""></label>
+    </fieldset>
+    <label>Border color <input type="color" id="ovBorder" value="#16a7ff"></label>
+    <label>Text color <input type="color" id="ovText" value="#ffffff"></label>
+    <label>Background opacity <input type="range" id="ovOpacity" min="0" max="1" step="0.05" value="0.9"></label>
+    <fieldset>
+      <legend>Advanced styling</legend>
+      <label>Font size <input id="ovFont" type="range" min="0.6" max="1.6" step="0.05" value="1"></label>
+      <label>Border thickness <input id="ovStroke" type="range" min="0" max="8" step="1" value="3"></label>
+      <label>Panel width <input id="ovWidth" type="range" min="40" max="96" value="93"></label>
+      <label>Panel height <input id="ovHeight" type="range" min="0.7" max="1.8" step="0.1" value="1"></label>
+      <label>Corner style
+        <select id="ovCorner">
+          <option value="9">Rounded</option>
+          <option value="0">Square</option>
+        </select>
+      </label>
+      <label>Information layout
+        <select id="ovSeparate">
+          <option value="0">Combined</option>
+          <option value="1">Separate panels</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="ovIndependent"> Independent panel positions</label>
+      <label>Title horizontal (%) <input id="ov_title_x" type="range" min="0" max="100" value="50"></label>
+      <label>Title vertical (%) <input id="ov_title_y" type="range" min="0" max="100" value="42"></label>
+      <label>Fields horizontal (%) <input id="ov_fields_x" type="range" min="0" max="100" value="50"></label>
+      <label>Fields vertical (%) <input id="ov_fields_y" type="range" min="0" max="100" value="50"></label>
+      <label>Subtitle horizontal (%) <input id="ov_subtitle_x" type="range" min="0" max="100" value="50"></label>
+      <label>Subtitle vertical (%) <input id="ov_subtitle_y" type="range" min="0" max="100" value="58"></label>
+      <button id="ovReset" type="button">Reset overlay styling</button>
+    </fieldset>
+  </details>
+</section>
+
+<section>
+  <h2>Video A diagnostics</h2>
+  <video id="va" controls muted playsinline webkit-playsinline preload="metadata"></video>
+  <button id="pa">Test playback A</button>
+  <pre id="da" aria-live="polite">No file selected.</pre>
+</section>
+
+<section>
+  <h2>Video B diagnostics</h2>
+  <video id="vb" controls muted playsinline webkit-playsinline preload="metadata"></video>
+  <button id="pb">Test playback B</button>
+  <pre id="db" aria-live="polite">No file selected.</pre>
+</section>
+
+<section>
+  <h2>Export vertical video</h2>
+  <p>Experimental real-time export. Keep this page visible. Output format depends on browser support.</p>
+  <label>Export resolution
+    <select id="resolution">
+      <option value="1080">1080 × 1920</option>
+      <option value="720">720 × 1280</option>
+    </select>
+  </label>
+  <p id="estimate"></p>
+  <button id="export">Export 9:16 video</button>
+  <button id="cancelExport" disabled>Cancel</button>
+  <progress id="exportProgress" max="1" value="0" style="width:100%"></progress>
+  <p id="exportStatus" role="status"></p>
+  <a id="downloadExport" hidden style="color:#a7c5b0">Save exported video</a>
+</section>
+
+<section>
+  <h2>Diagnostic report</h2>
+  <button id="report">Copy report</button>
+  <button id="save">Save report</button>
+  <p id="status" role="status"></p>
+</section>
+
+<script>
+let offsetA = 0, offsetB = 0;
+const $ = id => document.getElementById(id);
+const states = {};
+const errorNames = {
+  1: 'Playback aborted',
+  2: 'Media read/network error',
+  3: 'Media decoding error',
+  4: 'Unsupported source or codec'
+};
+
+for (const id of ['a', 'b']) {
+  const v = $('v' + id), d = $('d' + id);
+  const s = states[id] = { file: null, url: null, events: [], played: false };
+
+  function render() {
+    if (!s.file) return;
+    d.textContent = [
+      `File: ${s.file.name}`,
+      `Size: ${(s.file.size / 1048576).toFixed(2)} MB`,
+      `Reported MIME: ${s.file.type || 'unknown'}`,
+      `Duration: ${Number.isFinite(v.duration) ? v.duration.toFixed(2) + ' s' : 'unknown'}`,
+      `Dimensions: ${v.videoWidth || '?'} × ${v.videoHeight || '?'}`,
+      `Ready state: ${v.readyState}; network state: ${v.networkState}`,
+      `Playback confirmed: ${s.played ? 'yes' : 'not yet'}`,
+      `Error: ${v.error ? (errorNames[v.error.code] || v.error.code) + ' ' + (v.error.message || '') : 'none reported'}`,
+      'Recent events: ' + s.events.slice(-40).join(', ')
+    ].join('\n');
+  }
+
+  function log(t) {
+    s.events.push(new Date().toISOString().slice(11, 23) + ' ' + t + ' [paused=' + v.paused + ', muted=' + v.muted + ']');
+    render();
+  }
+
+  for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'pause', 'waiting', 'stalled', 'error', 'ended', 'seeking', 'seeked', 'volumechange', 'suspend', 'emptied']) {
+    v.addEventListener(event, () => log(event));
+  }
+  v.addEventListener('timeupdate', () => {
+    if (!s.played && v.currentTime > 0 && !v.paused) {
+      s.played = true;
+      log('playback advanced');
+    }
+  });
+  $(id).addEventListener('change', () => {
+    const f = $(id).files[0];
+    if (!f) return;
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    if (s.url) URL.revokeObjectURL(s.url);
+    s.file = f;
+    s.events = [];
+    s.played = false;
+    s.url = URL.createObjectURL(f);
+    v.src = s.url;
+    v.load();
+    log('file selected');
+    const url = s.url;
+    setTimeout(() => {
+      if (s.url === url && v.readyState === 0) log('No metadata after 15 seconds');
+    }, 15000);
+  });
+  $('p' + id).onclick = async () => {
+    if (!s.file) return;
+    try {
+      await v.play();
+      log('play request accepted');
+    } catch (e) {
+      log('play rejected: ' + e.name + ' ' + e.message);
+    }
+  };
+}
+
+function report() {
+  return [
+    'ScopeCam Editor v0.18 diagnostic',
+    navigator.userAgent,
+    'Audio mode: ' + $('audio').value,
+    'Swapped: ' + swapped,
+    'Framing: ' + JSON.stringify([framing(0), framing(1)]),
+    'Clip starts: ' + offsetA + ' / ' + offsetB,
+    'Trim range: ' + trimRange().join(' – '),
+    'Overlay enabled: ' + $('ovOn').checked,
+    'Auto-sync: ' + $('autoSyncStatus').textContent,
+    'Export: ' + $('exportStatus').textContent,
+    'Transport: ' + $('transport').textContent,
+    'Video A',
+    $('da').textContent,
+    'Video B',
+    $('db').textContent
+  ].join('\n\n');
+}
+
+$('report').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(report());
+    $('status').textContent = 'Report copied.';
+  } catch (e) {
+    $('status').textContent = 'Clipboard unavailable. Use Save report.';
+  }
+};
+$('save').onclick = () => {
+  const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
+  const a = document.createElement('a');
+  a.href = u;
+  a.download = 'ScopeCamEditor-v0.18-diagnostics.txt';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(u), 30000);
+};
+
+const stage = $('stage');
+const va = $('va'), vb = $('vb');
+const panes = [document.createElement('div'), document.createElement('div')];
+panes.forEach(p => {
+  p.className = 'pane';
+  stage.append(p);
+});
+let swapped = false;
+
+function ordered() {
+  return swapped ? [vb, va] : [va, vb];
+}
+function framing(i) {
+  const k = i === 0 ? 'A' : 'B';
+  return {
+    fit: $('fit' + k).value,
+    z: Number($('zoom' + k).value),
+    x: Number($('x' + k).value),
+    y: Number($('y' + k).value)
+  };
+}
+function layout() {
+  const n = Number($('layout').value);
+  ordered().forEach((v, i) => {
+    const p = panes[i], f = framing(i);
+    if (v.parentNode !== p) p.append(v);
+    p.style.height = (i === 0 ? n : 100 - n) + '%';
+    v.style.height = '100%';
+    v.style.objectFit = f.fit;
+    v.style.transform = `translate(${f.x}%,${f.y}%) scale(${f.z})`;
+    const k = i === 0 ? 'A' : 'B';
+    $('zoom' + k + 'Val').textContent = f.z.toFixed(2) + '×';
+    $('x' + k + 'Val').textContent = f.x + '%';
+    $('y' + k + 'Val').textContent = f.y + '%';
+  });
+}
+for (const id of ['layout', 'fitA', 'fitB', 'zoomA', 'zoomB', 'xA', 'xB', 'yA', 'yB']) {
+  $(id).addEventListener('input', layout);
+}
+layout();
+$('swap').onclick = () => {
+  va.pause();
+  vb.pause();
+  swapped = !swapped;
+  layout();
+  audioMode();
+};
+$('resetFrame').onclick = () => {
+  for (const k of ['A', 'B']) {
+    $('zoom' + k).value = 1;
+    $('x' + k).value = 0;
+    $('y' + k).value = 0;
+    $('fit' + k).value = 'contain';
+  }
+  layout();
+};
+
+const overlayPreview = document.createElement('canvas');
+overlayPreview.id = 'overlayPreview';
+overlayPreview.width = 540;
+overlayPreview.height = 960;
+stage.append(overlayPreview);
+const captions = [];
+
+/** Format elapsed time as SS:hh (seconds : hundredths). */
+function formatElapsed(seconds) {
+  const safe = Math.max(0, seconds);
+  const whole = Math.floor(safe);
+  const hundredths = Math.floor((safe - whole) * 100 + 1e-9);
+  return String(whole).padStart(2, '0') + ':' + String(hundredths).padStart(2, '0');
+}
+
+function overlaySettings() {
+  const get = k => ({
+    on: $('ov_' + k + '_on').checked,
+    text: $('ov_' + k + '_text').value,
+    label: $('ov_' + k + '_label')?.value || '',
+    type: $('ov_' + k + '_type')?.value || 'static'
+  });
+  return {
+    on: $('ovOn').checked,
+    place: $('ovPlace').value,
+    border: $('ovBorder').value,
+    color: $('ovText').value,
+    opacity: Number($('ovOpacity').value),
+    title: get('title'),
+    subtitle: get('subtitle'),
+    fields: ['one', 'two', 'three'].map(get),
+    font: +$('ovFont').value,
+    stroke: +$('ovStroke').value,
+    width: +$('ovWidth').value / 100,
+    height: +$('ovHeight').value,
+    corner: +$('ovCorner').value,
+    separate: $('ovSeparate').value === '1',
+    independent: $('ovIndependent').checked,
+    positions: Object.fromEntries(['title', 'fields', 'subtitle'].map(k => [k, [+$('ov_' + k + '_x').value / 100, +$('ov_' + k + '_y').value / 100]])),
+    trimStart: trimRange()[0],
+    captionVisible: $('captionVisible').checked,
+    captionX: +$('captionX').value / 100,
+    captionY: +$('captionY').value / 100,
+    captions: captions.map(c => ({ ...c }))
+  };
+}
+
+function drawOverlay(ctx, w, h, split, o, t = 0) {
+  if (!o.on) return;
+  ctx.save();
+  ctx.scale(w / 540, h / 960);
+  const rows = [];
+  if (o.title.on && o.title.text.trim()) rows.push({ key: 'title', text: o.title.text, h: 30 * o.height });
+  const elapsed = Math.max(0, t - o.trimStart);
+  const timeText = formatElapsed(elapsed);
+  const fields = o.fields
+    .map(f => ({ ...f, text: f.type === 'elapsed' ? timeText : f.text }))
+    .filter(f => f.on && (f.type !== 'static' || f.label.trim() || f.text.trim()));
+  if (fields.length) rows.push({ key: 'fields', h: 62 * o.height });
+  if (o.subtitle.on && o.subtitle.text.trim()) rows.push({ key: 'subtitle', text: o.subtitle.text, h: 30 * o.height });
+  const total = rows.reduce((a, r) => a + r.h, 0) + 4 * Math.max(0, rows.length - 1);
+  let y = o.place === 'top' ? 22 : o.place === 'bottom' ? 960 - total - 22 : Math.max(12, Math.min(948 - total, 960 * split - total / 2));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  function panel(x, y, w, h) {
+    ctx.beginPath();
+    const r = Math.min(o.corner, w / 2, h / 2);
+    if (!r) ctx.rect(x, y, w, h);
+    else {
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+    ctx.fillStyle = 'rgba(0,0,0,' + o.opacity + ')';
+    ctx.fill();
+    if (o.stroke) {
+      ctx.strokeStyle = o.border;
+      ctx.lineWidth = o.stroke;
+      ctx.stroke();
+    }
+  }
+
+  function text(t, x, y, size, max) {
+    ctx.fillStyle = o.color;
+    ctx.font = 'bold ' + size * o.font + 'px system-ui, sans-serif';
+    ctx.fillText(t, x, y, Math.max(1, max));
+  }
+
+  for (const row of rows) {
+    const rw = 540 * o.width * (row.key === 'fields' ? 1 : .8);
+    let x = (540 - rw) / 2, ry = y;
+    if (o.independent) {
+      const [px, py] = o.positions[row.key];
+      x = 8 + (524 - rw) * px;
+      ry = 8 + (944 - row.h) * py;
+    }
+    if (row.key !== 'fields') {
+      panel(x, ry, rw, row.h);
+      text(row.text, x + rw / 2, ry + row.h / 2, 17, rw - 12);
+    } else {
+      const cw = rw / fields.length;
+      if (!o.separate) panel(x, ry, rw, row.h);
+      fields.forEach((f, i) => {
+        if (o.separate) panel(x + cw * i + 2, ry, cw - 4, row.h);
+        const cx = x + cw * (i + .5);
+        text(f.label, cx, ry + row.h * .25, 13, cw - 12);
+        text(f.text, cx, ry + row.h * .66, 26, cw - 12);
+      });
+    }
+    y += row.h + 4;
+  }
+
+  const active = o.captions.filter(c => t >= c.start && t < c.end).slice(-1)[0];
+  if (active && o.captionVisible) {
+    const cw = 540 * o.width * .8, ch = 55;
+    const x = 8 + (524 - cw) * o.captionX;
+    const yCap = 8 + (944 - ch) * o.captionY;
+    panel(x, yCap, cw, ch);
+    text(active.text, x + cw / 2, yCap + ch / 2, 19, cw - 24);
+  }
+  ctx.restore();
+}
+
+function refreshOverlay() {
+  const c = overlayPreview.getContext('2d');
+  c.clearRect(0, 0, 540, 960);
+  drawOverlay(c, 540, 960, Number($('layout').value) / 100, overlaySettings(), projectTime(va));
+  $('ovStatus').textContent = $('ovOn').checked ? 'Overlays enabled' : 'Overlays disabled — check Enable overlays to display them.';
+}
+
+function renderCaptions() {
+  const el = $('captionList');
+  el.replaceChildren();
+  captions.forEach((c, i) => {
+    const row = document.createElement('div');
+    row.textContent = c.start + '–' + c.end + ' s: ' + c.text + ' ';
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Remove';
+    b.onclick = () => {
+      captions.splice(i, 1);
+      renderCaptions();
+      refreshOverlay();
+    };
+    row.append(b);
+    el.append(row);
+  });
+}
+
+$('captionAdd').onclick = () => {
+  const text = $('captionText').value.trim();
+  const start = +$('captionStart').value;
+  const end = +$('captionEnd').value;
+  if (!text || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
+    $('captionStatus').textContent = 'Enter text and a valid time range.';
+    return;
+  }
+  captions.push({ text, start, end });
+  $('captionText').value = '';
+  $('captionStatus').textContent = 'Caption added.';
+  renderCaptions();
+  refreshOverlay();
+};
+$('captionReset').onclick = () => {
+  $('captionX').value = 50;
+  $('captionY').value = 97;
+  refreshOverlay();
+};
+$('ovReset').onclick = () => {
+  for (const [k, v] of Object.entries({
+    ovFont: 1, ovStroke: 3, ovWidth: 93, ovHeight: 1, ovCorner: 9, ovSeparate: 0,
+    ovBorder: '#16a7ff', ovText: '#ffffff', ovOpacity: .9, ovPlace: 'divider',
+    ov_title_x: 50, ov_fields_x: 50, ov_subtitle_x: 50,
+    ov_title_y: 42, ov_fields_y: 50, ov_subtitle_y: 58
+  })) $(k).value = v;
+  $('ovIndependent').checked = false;
+  refreshOverlay();
+};
+$('overlayControls').addEventListener('input', refreshOverlay);
+$('overlayControls').addEventListener('change', refreshOverlay);
+$('layout').addEventListener('input', refreshOverlay);
+for (const e of ['timeupdate', 'seeked', 'loadeddata']) va.addEventListener(e, refreshOverlay);
+queueMicrotask(refreshOverlay);
+
+const transport = $('transport');
+function audioMode() {
+  ordered().forEach((v, i) => v.muted = $('audio').value !== (i === 0 ? 'a' : 'b'));
+}
+$('audio').onchange = audioMode;
+audioMode();
+
+function playbackStatus() {
+  transport.textContent = 'Top: ' + (ordered()[0].paused ? 'paused' : 'playing') + ' | Bottom: ' + (ordered()[1].paused ? 'paused' : 'playing');
+}
+for (const v of [va, vb]) {
+  for (const e of ['playing', 'pause', 'waiting', 'ended', 'error']) v.addEventListener(e, playbackStatus);
+}
+
+$('masterPlay').onclick = async () => {
+  if (!va.src || !vb.src) {
+    transport.textContent = 'Choose both videos first.';
+    return;
+  }
+  if (!duration()) return;
+  const t = projectTime(va) >= duration() - 0.05 ? 0 : Math.min(projectTime(va), duration());
+  seekProject(t);
+  audioMode();
+  const results = await Promise.allSettled([va.play(), vb.play()]);
+  playbackStatus();
+  if (results.some(r => r.status === 'rejected')) {
+    transport.textContent += ' | Request rejected: ' + results.filter(r => r.status === 'rejected').map(r => r.reason.name).join(', ');
+  }
+};
+$('masterPause').onclick = () => {
+  va.pause();
+  vb.pause();
+  transport.textContent = 'Both paused.';
+};
+
+const timeline = $('timeline'), clock = $('clock');
+let trimA = 0, trimB = 0, lastDuration = 0;
+
+function offset(v) {
+  return v === va ? offsetA : offsetB;
+}
+function projectTime(v) {
+  return Math.max(0, (v.currentTime || 0) - offset(v));
+}
+function seekProject(t) {
+  va.currentTime = t + offsetA;
+  vb.currentTime = t + offsetB;
+}
+function duration() {
+  return Number.isFinite(va.duration) && Number.isFinite(vb.duration)
+    ? Math.max(0, Math.min(va.duration - offsetA, vb.duration - offsetB))
+    : 0;
+}
+function trimRange() {
+  return [trimA, trimB || duration()];
+}
+function updateTrim(reset = false) {
+  const d = duration();
+  if (reset || d !== lastDuration) {
+    trimA = 0;
+    trimB = d;
+    lastDuration = d;
+  }
+  for (const id of ['trimStart', 'trimEnd']) {
+    $(id).max = d;
+    $(id).disabled = !d || exportingSafe();
+  }
+  $('trimStart').value = trimA.toFixed(2);
+  $('trimEnd').value = trimB.toFixed(2);
+  $('trimInfo').textContent = 'Selected duration: ' + Math.max(0, trimB - trimA).toFixed(2) + ' s';
+}
+function exportingSafe() {
+  return $('cancelExport').disabled === false;
+}
+function setTrim(a, b) {
+  const d = duration();
+  if (!d) return;
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b > d + 0.001 || b - a < 0.1) {
+    updateTrim();
+    $('trimInfo').textContent = 'Invalid range: select at least 0.1 seconds within both clips.';
+    return;
+  }
+  trimA = a;
+  trimB = Math.min(b, d);
+  updateTrim();
+  estimate();
+}
+$('trimStart').onchange = () => setTrim(Number($('trimStart').value), trimB);
+$('trimEnd').onchange = () => setTrim(trimA, Number($('trimEnd').value));
+$('markStart').onclick = () => setTrim(Number(timeline.value), trimB);
+$('markEnd').onclick = () => setTrim(trimA, Number(timeline.value));
+$('resetTrim').onclick = () => {
+  updateTrim(true);
+  estimate();
+};
+
+function applyOffsets(a, b) {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0 || !Number.isFinite(va.duration) || !Number.isFinite(vb.duration) || a > va.duration - 0.1 || b > vb.duration - 0.1) {
+    $('offsetStatus').textContent = 'Choose both clips and valid start points.';
+    return;
+  }
+  va.pause();
+  vb.pause();
+  offsetA = a;
+  offsetB = b;
+  $('offsetA').value = a;
+  $('offsetB').value = b;
+  seekProject(0);
+  updateTrim(true);
+  refreshTimeline();
+  estimate();
+  refreshOverlay();
+  $('offsetStatus').textContent = 'Shared duration: ' + duration().toFixed(2) + ' s';
+}
+$('applyOffsets').onclick = () => applyOffsets(Number($('offsetA').value), Number($('offsetB').value));
+$('resetOffsets').onclick = () => applyOffsets(0, 0);
+
+for (const id of ['a', 'b']) {
+  $(id).addEventListener('change', () => {
+    va.pause();
+    vb.pause();
+    offsetA = offsetB = 0;
+    $('offsetA').value = $('offsetB').value = 0;
+    $('offsetStatus').textContent = 'Start points reset.';
+    $('autoSyncStatus').textContent = '';
+    updateTrim(true);
+    estimate();
+  });
+}
+
+function refreshTimeline() {
+  const d = duration();
+  if (d !== lastDuration) updateTrim();
+  timeline.max = String(d);
+  timeline.disabled = !d;
+  const t = Math.min(projectTime(va), d);
+  timeline.value = String(t);
+  clock.textContent = t.toFixed(1) + ' / ' + d.toFixed(1) + ' s';
+}
+for (const v of [va, vb]) {
+  for (const e of ['loadedmetadata', 'durationchange', 'emptied', 'timeupdate']) {
+    v.addEventListener(e, refreshTimeline);
+  }
+}
+timeline.addEventListener('input', () => {
+  const t = Number(timeline.value);
+  va.pause();
+  vb.pause();
+  seekProject(t);
+  clock.textContent = t.toFixed(1) + ' / ' + duration().toFixed(1) + ' s';
+});
+for (const v of [va, vb]) {
+  v.addEventListener('ended', () => {
+    va.pause();
+    vb.pause();
+    refreshTimeline();
+  });
+}
+refreshTimeline();
+updateTrim();
+
+/* ---------- Audio auto-sync ---------- */
+function nextPow2(n) {
+  let p = 1;
+  while (p < n) p <<= 1;
+  return p;
+}
+
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      [re[i], re[j]] = [re[j], re[i]];
+      [im[i], im[j]] = [im[j], im[i]];
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = 2 * Math.PI / len;
+    const wRe = Math.cos(ang), wIm = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let curRe = 1, curIm = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const uRe = re[i + j], uIm = im[i + j];
+        const vRe = re[i + j + len / 2] * curRe - im[i + j + len / 2] * curIm;
+        const vIm = re[i + j + len / 2] * curIm + im[i + j + len / 2] * curRe;
+        re[i + j] = uRe + vRe;
+        im[i + j] = uIm + vIm;
+        re[i + j + len / 2] = uRe - vRe;
+        im[i + j + len / 2] = uIm - vIm;
+        const nextRe = curRe * wRe - curIm * wIm;
+        curIm = curRe * wIm + curIm * wRe;
+        curRe = nextRe;
+      }
+    }
+  }
+}
+
+function ifft(re, im) {
+  for (let i = 0; i < im.length; i++) im[i] = -im[i];
+  fft(re, im);
+  for (let i = 0; i < im.length; i++) im[i] = -im[i];
+  const n = re.length;
+  for (let i = 0; i < n; i++) {
+    re[i] /= n;
+    im[i] /= n;
+  }
+}
+
+function monoFromBuffer(buffer) {
+  const ch = buffer.numberOfChannels;
+  const len = buffer.length;
+  const out = new Float32Array(len);
+  for (let c = 0; c < ch; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < len; i++) out[i] += data[i] / ch;
+  }
+  return out;
+}
+
+function downsample(samples, fromRate, toRate) {
+  if (fromRate === toRate) return samples;
+  const ratio = fromRate / toRate;
+  const outLen = Math.floor(samples.length / ratio);
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(samples.length, Math.floor((i + 1) * ratio));
+    let sum = 0, count = 0;
+    for (let j = start; j < end; j++) {
+      sum += samples[j];
+      count++;
+    }
+    out[i] = count ? sum / count : 0;
+  }
+  return out;
+}
+
+function normalize(samples) {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+  if (peak < 1e-8) return samples;
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) out[i] = samples[i] / peak;
+  return out;
+}
+
+function rmsEnergy(samples) {
+  if (!samples.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  return Math.sqrt(sum / samples.length);
+}
+
+/** Amplitude envelope — more robust across different mics/EQ than raw PCM. */
+function envelope(samples, sampleRate) {
+  const win = Math.max(1, Math.floor(sampleRate * 0.01));
+  const out = new Float32Array(samples.length);
+  let acc = 0;
+  for (let i = 0; i < samples.length; i++) {
+    acc += samples[i] * samples[i];
+    if (i >= win) acc -= samples[i - win] * samples[i - win];
+    out[i] = Math.sqrt(acc / Math.min(win, i + 1));
+  }
+  // Remove DC (mean) so cross-correlation focuses on dynamics
+  let mean = 0;
+  for (let i = 0; i < out.length; i++) mean += out[i];
+  mean /= out.length || 1;
+  for (let i = 0; i < out.length; i++) out[i] -= mean;
+  return out;
+}
+
+/**
+ * Returns lag in samples where B best matches A.
+ * Positive lag => B is delayed relative to A => trim B.
+ * Negative lag => A is delayed relative to B => trim A.
+ */
+function crossCorrelateLag(a, b, maxLagSamples) {
+  const n = nextPow2(a.length + b.length);
+  const reA = new Float32Array(n);
+  const imA = new Float32Array(n);
+  const reB = new Float32Array(n);
+  const imB = new Float32Array(n);
+  reA.set(a);
+  reB.set(b);
+  fft(reA, imA);
+  fft(reB, imB);
+
+  const re = new Float32Array(n);
+  const im = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    // conjugate(A) * B
+    re[i] = reA[i] * reB[i] + imA[i] * imB[i];
+    im[i] = reA[i] * imB[i] - imA[i] * reB[i];
+  }
+  ifft(re, im);
+
+  let bestLag = 0, bestVal = -Infinity;
+  const limit = Math.min(maxLagSamples, Math.floor(n / 2) - 1);
+  for (let lag = -limit; lag <= limit; lag++) {
+    const idx = lag < 0 ? n + lag : lag;
+    const val = re[idx];
+    if (val > bestVal) {
+      bestVal = val;
+      bestLag = lag;
+    }
+  }
+  return { lag: bestLag, score: bestVal };
+}
+
+async function decodeFileAudio(file) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('Web Audio is not available in this browser.');
+  const ctx = new AC();
+  try {
+    const ab = await file.arrayBuffer();
+    const buffer = await ctx.decodeAudioData(ab.slice(0));
+    return buffer;
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+async function findAudioOffsets(fileA, fileB, windowSeconds) {
+  const bufA = await decodeFileAudio(fileA);
+  const bufB = await decodeFileAudio(fileB);
+  const targetRate = 4000;
+  const rawA = downsample(monoFromBuffer(bufA), bufA.sampleRate, targetRate);
+  const rawB = downsample(monoFromBuffer(bufB), bufB.sampleRate, targetRate);
+
+  if (rmsEnergy(rawA) < 0.005 || rmsEnergy(rawB) < 0.005) {
+    throw new Error('One or both clips have little/no usable audio. Try manual sync or record with audio.');
+  }
+
+  const maxSamples = Math.floor(windowSeconds * targetRate);
+  let a = normalize(envelope(rawA.subarray(0, Math.min(rawA.length, maxSamples)), targetRate));
+  let b = normalize(envelope(rawB.subarray(0, Math.min(rawB.length, maxSamples)), targetRate));
+  const maxLag = Math.floor(Math.min(a.length, b.length) * 0.9);
+  const { lag } = crossCorrelateLag(a, b, maxLag);
+  const lagSeconds = lag / targetRate;
+
+  // Positive lag => B is a delayed copy of A => trim beginning of B
+  // Negative lag => A is a delayed copy of B => trim beginning of A
+  let trimA = 0, trimB = 0;
+  if (lagSeconds >= 0) trimB = lagSeconds;
+  else trimA = -lagSeconds;
+
+  // Soft leading-silence trim on the shared overlap after sync
+  const startA = Math.floor(trimA * targetRate);
+  const startB = Math.floor(trimB * targetRate);
+  const sharedLen = Math.min(rawA.length - startA, rawB.length - startB, maxSamples);
+  const threshold = 0.02;
+  let lead = 0;
+  const hop = Math.floor(targetRate * 0.02);
+  for (; lead + hop < sharedLen; lead += hop) {
+    let e = 0;
+    for (let i = 0; i < hop; i++) {
+      const sa = rawA[startA + lead + i] || 0;
+      const sb = rawB[startB + lead + i] || 0;
+      e += sa * sa + sb * sb;
+    }
+    if (Math.sqrt(e / (2 * hop)) > threshold) break;
+  }
+  const silenceTrim = Math.min(
+    lead / targetRate,
+    Math.max(0, Math.min(bufA.duration - trimA, bufB.duration - trimB) - 0.5)
+  );
+  if (silenceTrim > 0.15) {
+    trimA += silenceTrim;
+    trimB += silenceTrim;
+  }
+
+  return {
+    offsetA: Math.max(0, Math.min(trimA, bufA.duration - 0.1)),
+    offsetB: Math.max(0, Math.min(trimB, bufB.duration - 0.1)),
+    lagSeconds,
+    silenceTrim,
+    sampleRate: targetRate
+  };
+}
+
+$('autoSync').onclick = async () => {
+  const status = $('autoSyncStatus');
+  if (!states.a.file || !states.b.file) {
+    status.textContent = 'Choose both videos first.';
+    return;
+  }
+  if (!Number.isFinite(va.duration) || !Number.isFinite(vb.duration)) {
+    status.textContent = 'Wait until both videos finish loading metadata.';
+    return;
+  }
+  const windowSeconds = Math.max(5, Math.min(180, Number($('autoSyncWindow').value) || 60));
+  const btn = $('autoSync');
+  btn.disabled = true;
+  status.textContent = 'Analyzing audio (this may take a moment for large files)…';
+  try {
+    // Yield so the status text paints before heavy work
+    await new Promise(r => setTimeout(r, 30));
+    const result = await findAudioOffsets(states.a.file, states.b.file, windowSeconds);
+    applyOffsets(Number(result.offsetA.toFixed(3)), Number(result.offsetB.toFixed(3)));
+    const lagMsg = result.offsetA >= result.offsetB
+      ? `trimmed ${result.offsetA.toFixed(3)} s from Video A`
+      : `trimmed ${result.offsetB.toFixed(3)} s from Video B`;
+    const silenceMsg = result.silenceTrim > 0.15
+      ? ` (includes ${result.silenceTrim.toFixed(2)} s shared leading quiet)`
+      : '';
+    status.textContent = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. Review playback, then fine-tune manually if needed.`;
+  } catch (e) {
+    status.textContent = 'Auto-sync failed: ' + (e.message || e);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+/* ---------- Export ---------- */
+let exporting = false, cancelExport = false, exportUrl = null, audioCtx = null, audioNodes = null;
+$('cancelExport').onclick = () => {
+  cancelExport = true;
+};
+
+$('export').onclick = async () => {
+  if (exporting) return;
+  const status = $('exportStatus'), progress = $('exportProgress'), link = $('downloadExport');
+  if (!duration()) {
+    status.textContent = 'Choose both videos first.';
+    return;
+  }
+  const [rangeStart, rangeEnd] = trimRange();
+  const canvas = document.createElement('canvas');
+  canvas.width = Number($('resolution').value);
+  canvas.height = canvas.width * 16 / 9;
+  if (!canvas.captureStream || !window.MediaRecorder) {
+    status.textContent = 'Canvas recording is not supported by this browser.';
+    return;
+  }
+  const mode = $('audio').value;
+  const split = Number($('layout').value) / 100;
+  const fits = [framing(0), framing(1)];
+  const videos = ordered();
+  const audioIndex = videos[mode === 'a' ? 0 : 1] === va ? 0 : 1;
+  const overlay = overlaySettings();
+  const ctx = canvas.getContext('2d');
+  let stream, rec, raf, timer, dest, failed = false;
+  const chunks = [];
+  const controls = [...document.querySelectorAll('input,select,button')].filter(x => x.id !== 'cancelExport');
+  const old = controls.map(x => x.disabled);
+
+  const draw = (v, y, h, fit) => {
+    const w = canvas.width;
+    const scale = (fit.fit === 'cover' ? Math.max : Math.min)(w / v.videoWidth, h / v.videoHeight) * fit.z;
+    const dw = v.videoWidth * scale, dh = v.videoHeight * scale;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, y, w, h);
+    ctx.clip();
+    ctx.drawImage(v, (w - dw) / 2 + w * fit.x / 100, y + (h - dh) / 2 + h * fit.y / 100, dw, dh);
+    ctx.restore();
+  };
+  const paint = () => {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    draw(videos[0], 0, canvas.height * split, fits[0]);
+    draw(videos[1], canvas.height * split, canvas.height * (1 - split), fits[1]);
+    drawOverlay(ctx, canvas.width, canvas.height, split, overlay, projectTime(va));
+  };
+  const seek = v => new Promise((resolve, reject) => {
+    if (Math.abs(v.currentTime - (rangeStart + offset(v))) < 0.001 && !v.seeking) {
+      resolve();
+      return;
+    }
+    let timeout;
+    const done = () => {
+      clearTimeout(timeout);
+      v.removeEventListener('seeked', done);
+      resolve();
+    };
+    v.addEventListener('seeked', done);
+    timeout = setTimeout(() => {
+      v.removeEventListener('seeked', done);
+      reject(new Error('Seek timed out'));
+    }, 10000);
+    v.currentTime = rangeStart + offset(v);
+  });
+
+  exporting = true;
+  cancelExport = false;
+  controls.forEach(x => x.disabled = true);
+  $('cancelExport').disabled = false;
+  link.hidden = true;
+  progress.value = 0;
+
+  try {
+    status.textContent = 'Preparing export…';
+    va.pause();
+    vb.pause();
+    if (mode !== 'none') {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw Error('Audio capture unavailable; try muted export.');
+      if (!audioCtx) {
+        audioCtx = new AC();
+        audioNodes = [audioCtx.createMediaElementSource(va), audioCtx.createMediaElementSource(vb)];
+        audioNodes.forEach(n => n.connect(audioCtx.destination));
+      }
+      await audioCtx.resume();
+      dest = audioCtx.createMediaStreamDestination();
+      audioNodes[audioIndex].connect(dest);
+    }
+    await Promise.all([seek(va), seek(vb)]);
+    paint();
+    stream = canvas.captureStream(30);
+    if (dest) dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+    const candidates = ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    const mime = candidates.find(t => MediaRecorder.isTypeSupported(t));
+    rec = new MediaRecorder(stream, {
+      ...(mime ? { mimeType: mime } : {}),
+      videoBitsPerSecond: canvas.width === 720 ? 3000000 : 6000000
+    });
+    const finished = new Promise((resolve, reject) => {
+      rec.ondataavailable = e => {
+        if (e.data.size) chunks.push(e.data);
+      };
+      rec.onstop = resolve;
+      rec.onerror = e => reject(e.error || Error('Recording failed'));
+    });
+    finished.catch(() => {});
+    audioMode();
+    rec.start(1000);
+    await Promise.all([va.play(), vb.play()]);
+    const total = rangeEnd - rangeStart;
+    const start = performance.now();
+    const frame = () => {
+      if (cancelExport || va.ended || vb.ended || Math.min(projectTime(va), projectTime(vb)) >= rangeEnd - 0.05) {
+        if (rec.state !== 'inactive') rec.stop();
+        return;
+      }
+      try {
+        paint();
+        progress.value = Math.min(1, Math.max(0, projectTime(va) - rangeStart) / total);
+        status.textContent = 'Exporting ' + Math.round(progress.value * 100) + '%';
+        raf = requestAnimationFrame(frame);
+      } catch (e) {
+        failed = true;
+        if (rec.state !== 'inactive') rec.stop();
+      }
+    };
+    frame();
+    timer = setInterval(() => {
+      if (cancelExport || document.hidden || performance.now() - start > (total + 30) * 1000) {
+        if (!cancelExport) failed = true;
+        if (rec.state !== 'inactive') rec.stop();
+      }
+    }, 500);
+    await finished;
+    if (cancelExport) {
+      status.textContent = 'Export cancelled.';
+      return;
+    }
+    if (failed || !chunks.length) throw Error('Export interrupted or empty. Keep the page visible.');
+    const type = rec.mimeType || chunks[0].type || 'video/webm';
+    const blob = new Blob(chunks, { type });
+    if (exportUrl) URL.revokeObjectURL(exportUrl);
+    exportUrl = URL.createObjectURL(blob);
+    link.href = exportUrl;
+    link.download = 'ScopeCam-export.' + (type.includes('mp4') ? 'mp4' : 'webm');
+    link.hidden = false;
+    progress.value = 1;
+    status.textContent = 'Export ready: ' + type + ' | ' + (blob.size / 1048576).toFixed(1) + ' MB';
+  } catch (e) {
+    status.textContent = 'Export failed: ' + e.message;
+  } finally {
+    cancelAnimationFrame(raf);
+    clearInterval(timer);
+    if (rec && rec.state !== 'inactive') rec.stop();
+    va.pause();
+    vb.pause();
+    if (dest && audioNodes) {
+      try { audioNodes[audioIndex].disconnect(dest); } catch (e) {}
+    }
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    controls.forEach((x, i) => x.disabled = old[i]);
+    $('cancelExport').disabled = true;
+    exporting = false;
+    refreshTimeline();
+  }
+};
+
+$('fullPreview').onclick = () => {
+  const expanded = document.body.classList.toggle('expanded');
+  $('fullPreview').textContent = expanded ? 'Exit expanded preview' : 'Expand preview';
+};
+
+function estimate() {
+  const rate = $('resolution').value === '720' ? 3 : 6;
+  const d = trimRange()[1] - trimRange()[0];
+  $('estimate').textContent = d
+    ? 'Estimated output: ' + Math.round(d * (rate + 0.2) / 8) + ' MB (actual size varies).'
+    : 'Choose two videos to estimate output size.';
+}
+$('resolution').addEventListener('change', estimate);
+for (const v of [va, vb]) {
+  for (const e of ['loadedmetadata', 'durationchange', 'emptied']) v.addEventListener(e, estimate);
+}
+estimate();
+</script>
+</body>
+</html>
