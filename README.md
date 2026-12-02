@@ -6,9 +6,9 @@ Browser-based dual-camera editor for aligning two recordings of the same event i
 - Import two local videos (files stay on your device)
 - Manual trim/sync offsets
 - **Audio auto-sync** via envelope cross-correlation
-  - Direct Web Audio decode when the browser supports the container
-  - **MP4/MOV AAC demux** fallback (helps with iPhone `.mov` / HEVC files where `decodeAudioData` fails)
-  - Playback / captureStream fallbacks when demux is unavailable
+  - Stable in-session copies of imports (survives file-picker clears / heavy sync reads)
+  - **MP4/MOV AAC demux first** for large/iPhone containers (avoids a slow full-file decode that usually fails)
+  - Cached one-time file reads + playback fallbacks when needed
 - Shared timeline, framing, overlays
 - Elapsed overlay time as `SS:th` (seconds : tenths+hundredths)
 - **Saved exports library** (IndexedDB in this browser) with a dedicated Saved tab
