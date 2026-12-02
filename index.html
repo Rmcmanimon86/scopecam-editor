@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.18</title>
+<title>ScopeCam Editor v0.19</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -33,15 +33,31 @@ button,select{touch-action:manipulation}
 #overlayControls input[type=text]{width:100%;background:#14171b;color:#eee;border:1px solid #555;padding:8px;border-radius:6px}
 #overlayControls fieldset{border:1px solid #555;border-radius:8px;margin:10px 0}
 #autoSyncStatus{min-height:1.4em}
+.view-tabs{display:flex;gap:8px;margin:12px 0 4px}
+.view-tabs button{flex:1;background:#2a3138;color:#c1c7ce}
+.view-tabs button[aria-selected="true"]{background:#a7c5b0;color:#14221a}
+.view-panel[hidden]{display:none !important}
+#mediaPool{position:absolute;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none}
 </style>
 </head>
 <body>
-<h1>ScopeCam Editor <small>v0.18</small></h1>
+<h1>ScopeCam Editor <small>v0.19</small></h1>
 <p>Two cameras. One seamless video.</p>
 
+<nav class="view-tabs" role="tablist" aria-label="App sections">
+  <button type="button" role="tab" id="tabEditor" aria-controls="viewEditor" aria-selected="true">Editor</button>
+  <button type="button" role="tab" id="tabDiagnostics" aria-controls="viewDiagnostics" aria-selected="false">Diagnostics</button>
+</nav>
+
+<div id="mediaPool" aria-hidden="true">
+  <video id="va" controls muted playsinline webkit-playsinline preload="metadata"></video>
+  <video id="vb" controls muted playsinline webkit-playsinline preload="metadata"></video>
+</div>
+
+<div id="viewEditor" class="view-panel" role="tabpanel" aria-labelledby="tabEditor">
 <section>
   <h2>Vertical video preview</h2>
-  <p>Choose two recordings of the same event. Files stay on your device. Align them manually or with audio auto-sync, trim the shared range, preview the vertical collage, then export a split-screen video. Elapsed overlay time uses seconds and hundredths.</p>
+  <p>Choose two recordings of the same event. Files stay on your device. Align them manually or with audio auto-sync, trim the shared range, preview the vertical collage, then export a split-screen video. Elapsed overlay time uses seconds and tenths.</p>
 </section>
 
 <section id="imports">
@@ -238,20 +254,6 @@ button,select{touch-action:manipulation}
 </section>
 
 <section>
-  <h2>Video A diagnostics</h2>
-  <video id="va" controls muted playsinline webkit-playsinline preload="metadata"></video>
-  <button id="pa">Test playback A</button>
-  <pre id="da" aria-live="polite">No file selected.</pre>
-</section>
-
-<section>
-  <h2>Video B diagnostics</h2>
-  <video id="vb" controls muted playsinline webkit-playsinline preload="metadata"></video>
-  <button id="pb">Test playback B</button>
-  <pre id="db" aria-live="polite">No file selected.</pre>
-</section>
-
-<section>
   <h2>Export vertical video</h2>
   <p>Experimental real-time export. Keep this page visible. Output format depends on browser support.</p>
   <label>Export resolution
@@ -267,6 +269,22 @@ button,select{touch-action:manipulation}
   <p id="exportStatus" role="status"></p>
   <a id="downloadExport" hidden style="color:#a7c5b0">Save exported video</a>
 </section>
+</div>
+
+<div id="viewDiagnostics" class="view-panel" role="tabpanel" aria-labelledby="tabDiagnostics" hidden>
+<section>
+  <h2>Video A diagnostics</h2>
+  <p>Playback and decode details for the imported Video A file. Use the Editor tab for the split-screen preview.</p>
+  <button id="pa">Test playback A</button>
+  <pre id="da" aria-live="polite">No file selected.</pre>
+</section>
+
+<section>
+  <h2>Video B diagnostics</h2>
+  <p>Playback and decode details for the imported Video B file. Use the Editor tab for the split-screen preview.</p>
+  <button id="pb">Test playback B</button>
+  <pre id="db" aria-live="polite">No file selected.</pre>
+</section>
 
 <section>
   <h2>Diagnostic report</h2>
@@ -274,6 +292,7 @@ button,select{touch-action:manipulation}
   <button id="save">Save report</button>
   <p id="status" role="status"></p>
 </section>
+</div>
 
 <script>
 let offsetA = 0, offsetB = 0;
@@ -351,7 +370,7 @@ for (const id of ['a', 'b']) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.18 diagnostic',
+    'ScopeCam Editor v0.19 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -381,10 +400,25 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.18-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.19-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
+
+function setAppView(view) {
+  const editor = view === 'editor';
+  $('viewEditor').hidden = !editor;
+  $('viewDiagnostics').hidden = editor;
+  $('tabEditor').setAttribute('aria-selected', editor ? 'true' : 'false');
+  $('tabDiagnostics').setAttribute('aria-selected', editor ? 'false' : 'true');
+  if (!editor && document.body.classList.contains('expanded')) {
+    document.body.classList.remove('expanded');
+    $('fullPreview').textContent = 'Expand preview';
+  }
+  if (editor) layout();
+}
+$('tabEditor').onclick = () => setAppView('editor');
+$('tabDiagnostics').onclick = () => setAppView('diagnostics');
 
 const stage = $('stage');
 const va = $('va'), vb = $('vb');
@@ -450,12 +484,12 @@ overlayPreview.height = 960;
 stage.append(overlayPreview);
 const captions = [];
 
-/** Format elapsed time as SS:hh (seconds : hundredths). */
+/** Format elapsed time as SS:t (seconds : tenths). */
 function formatElapsed(seconds) {
   const safe = Math.max(0, seconds);
   const whole = Math.floor(safe);
-  const hundredths = Math.floor((safe - whole) * 100 + 1e-9);
-  return String(whole).padStart(2, '0') + ':' + String(hundredths).padStart(2, '0');
+  const tenths = Math.floor((safe - whole) * 10 + 1e-9);
+  return String(whole).padStart(2, '0') + ':' + String(tenths);
 }
 
 function overlaySettings() {
@@ -943,22 +977,277 @@ function crossCorrelateLag(a, b, maxLagSamples) {
   return { lag: bestLag, score: bestVal };
 }
 
-async function decodeFileAudio(file) {
+function makeMonoAudioBuffer(samples, sampleRate) {
+  const length = Math.max(1, samples.length);
+  const ctx = new OfflineAudioContext(1, length, sampleRate);
+  const buffer = ctx.createBuffer(1, length, sampleRate);
+  buffer.getChannelData(0).set(samples.length ? samples : new Float32Array(1));
+  return buffer;
+}
+
+async function decodeAudioDataFromFile(file) {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) throw new Error('Web Audio is not available in this browser.');
   const ctx = new AC();
   try {
+    await ctx.resume().catch(() => {});
     const ab = await file.arrayBuffer();
-    const buffer = await ctx.decodeAudioData(ab.slice(0));
-    return buffer;
+    return await ctx.decodeAudioData(ab.slice(0));
   } finally {
     await ctx.close().catch(() => {});
   }
 }
 
-async function findAudioOffsets(fileA, fileB, windowSeconds) {
-  const bufA = await decodeFileAudio(fileA);
-  const bufB = await decodeFileAudio(fileB);
+async function waitForMediaMetadata(media) {
+  if (media.readyState >= 1 && Number.isFinite(media.duration)) return;
+  await new Promise((resolve, reject) => {
+    const onMeta = () => resolve();
+    const onErr = () => reject(new Error('Media element could not load this file.'));
+    media.addEventListener('loadedmetadata', onMeta, { once: true });
+    media.addEventListener('error', onErr, { once: true });
+  });
+}
+
+/** Re-encode audio via MediaRecorder when element captureStream is available. */
+async function decodeAudioViaCaptureStream(media, captureSeconds) {
+  const capture = media.captureStream || media.mozCaptureStream;
+  if (!capture || !window.MediaRecorder) {
+    throw new Error('captureStream/MediaRecorder unavailable.');
+  }
+  media.currentTime = 0;
+  media.muted = true;
+  await media.play();
+  const stream = capture.call(media);
+  const audioTracks = stream.getAudioTracks();
+  if (!audioTracks.length) {
+    media.pause();
+    throw new Error('No audio track exposed by captureStream.');
+  }
+  const audioStream = new MediaStream(audioTracks);
+  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(
+    t => MediaRecorder.isTypeSupported(t)
+  );
+  const chunks = [];
+  const rec = new MediaRecorder(audioStream, mime ? { mimeType: mime } : {});
+  const stopped = new Promise((resolve, reject) => {
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onerror = e => reject(e.error || new Error('MediaRecorder failed'));
+    rec.onstop = resolve;
+  });
+  rec.start(200);
+  await new Promise(resolve => {
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      media.pause();
+      resolve();
+    };
+    const watch = () => {
+      if (media.ended || media.currentTime >= captureSeconds - 0.05) {
+        done();
+        return;
+      }
+      requestAnimationFrame(watch);
+    };
+    media.addEventListener('ended', done, { once: true });
+    watch();
+    setTimeout(done, (captureSeconds + 2) * 1000);
+  });
+  if (rec.state !== 'inactive') rec.stop();
+  await stopped;
+  audioTracks.forEach(t => t.stop());
+  if (!chunks.length) throw new Error('MediaRecorder produced no audio data.');
+  const blob = new Blob(chunks, { type: rec.mimeType || chunks[0].type || 'audio/webm' });
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  try {
+    await ctx.resume().catch(() => {});
+    return await ctx.decodeAudioData((await blob.arrayBuffer()).slice(0));
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+function createProbeVideo(url) {
+  const media = document.createElement('video');
+  media.preload = 'auto';
+  media.playsInline = true;
+  media.setAttribute('playsinline', '');
+  media.setAttribute('webkit-playsinline', '');
+  media.crossOrigin = 'anonymous';
+  media.src = url;
+  return media;
+}
+
+async function decodeAudioViaScriptProcessor(media, captureSeconds) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  await ctx.resume().catch(() => {});
+  const sampleRate = ctx.sampleRate;
+  const maxSamples = Math.ceil(captureSeconds * sampleRate);
+  const chunks = [];
+  let writePos = 0;
+
+  const source = ctx.createMediaElementSource(media);
+  const processor = ctx.createScriptProcessor(4096, 2, 1);
+  const silent = ctx.createGain();
+  silent.gain.value = 0;
+  media._scopecamProcessor = processor;
+
+  processor.onaudioprocess = e => {
+    if (writePos >= maxSamples) return;
+    const left = e.inputBuffer.getChannelData(0);
+    const right = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : left;
+    const n = Math.min(left.length, maxSamples - writePos);
+    const mono = new Float32Array(n);
+    for (let i = 0; i < n; i++) mono[i] = (left[i] + right[i]) * 0.5;
+    chunks.push(mono);
+    writePos += n;
+  };
+
+  source.connect(processor);
+  processor.connect(silent);
+  silent.connect(ctx.destination);
+
+  media.currentTime = 0;
+  media.muted = false;
+  media.volume = 1;
+  try {
+    await media.play();
+  } catch (e) {
+    media.muted = true;
+    await media.play();
+  }
+
+  await new Promise(resolve => {
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      media.pause();
+      resolve();
+    };
+    const watch = () => {
+      if (writePos >= maxSamples || media.ended || media.currentTime >= captureSeconds - 0.05) {
+        done();
+        return;
+      }
+      requestAnimationFrame(watch);
+    };
+    media.addEventListener('ended', done, { once: true });
+    watch();
+    setTimeout(done, (captureSeconds + 2) * 1000);
+  });
+
+  processor.onaudioprocess = null;
+  try { processor.disconnect(); } catch (e) {}
+  try { source.disconnect(); } catch (e) {}
+  try { silent.disconnect(); } catch (e) {}
+  delete media._scopecamProcessor;
+  await ctx.close().catch(() => {});
+
+  if (writePos < sampleRate * 0.2) {
+    throw new Error('Little or no audio was captured from playback.');
+  }
+  const samples = new Float32Array(writePos);
+  let offset = 0;
+  for (const chunk of chunks) {
+    samples.set(chunk, offset);
+    offset += chunk.length;
+  }
+  if (rmsEnergy(samples) < 0.0005) {
+    throw new Error('Captured playback audio was effectively silent.');
+  }
+  return makeMonoAudioBuffer(samples, sampleRate);
+}
+
+/** Fallback when decodeAudioData rejects video containers (common on Safari / some MP4/MOV). */
+async function decodeAudioViaElement(file, maxSeconds) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('Web Audio is not available in this browser.');
+
+  const url = URL.createObjectURL(file);
+  const errors = [];
+  try {
+    const probe = createProbeVideo(url);
+    try {
+      await waitForMediaMetadata(probe);
+      const duration = Number.isFinite(probe.duration) ? probe.duration : maxSeconds;
+      const captureSeconds = Math.max(0.5, Math.min(maxSeconds, duration || maxSeconds));
+      probe.pause();
+      probe.removeAttribute('src');
+      probe.load();
+
+      try {
+        const media = createProbeVideo(url);
+        try {
+          await waitForMediaMetadata(media);
+          return await decodeAudioViaScriptProcessor(media, captureSeconds);
+        } finally {
+          media.pause();
+          media.removeAttribute('src');
+          media.load();
+        }
+      } catch (e) {
+        errors.push(e && e.message ? e.message : String(e));
+      }
+
+      try {
+        const media = createProbeVideo(url);
+        try {
+          await waitForMediaMetadata(media);
+          return await decodeAudioViaCaptureStream(media, captureSeconds);
+        } finally {
+          media.pause();
+          media.removeAttribute('src');
+          media.load();
+        }
+      } catch (e) {
+        errors.push(e && e.message ? e.message : String(e));
+      }
+
+      throw new Error(errors.join(' | ') || 'Could not extract audio from media element.');
+    } finally {
+      probe.pause();
+      probe.removeAttribute('src');
+      probe.load();
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function decodeFileAudio(file, maxSeconds = 60, onFallback) {
+  try {
+    return await decodeAudioDataFromFile(file);
+  } catch (directErr) {
+    if (onFallback) onFallback(file, directErr);
+    try {
+      return await decodeAudioViaElement(file, maxSeconds);
+    } catch (fallbackErr) {
+      const direct = directErr && (directErr.message || String(directErr));
+      const fallback = fallbackErr && (fallbackErr.message || String(fallbackErr));
+      throw new Error(
+        `Decoding failed for “${file.name}”. ${direct}` +
+        (fallback ? ` Fallback extract also failed: ${fallback}` : '') +
+        ' Use a file with an AAC/MP3 audio track, or sync manually.'
+      );
+    }
+  }
+}
+
+async function findAudioOffsets(fileA, fileB, windowSeconds, onStatus) {
+  const noteFallback = (file, err) => {
+    if (onStatus) {
+      onStatus(
+        `Direct audio decode failed for “${file.name}” (${err && err.message ? err.message : err}). ` +
+        'Extracting audio by playing the clip…'
+      );
+    }
+  };
+  const bufA = await decodeFileAudio(fileA, windowSeconds + 2, noteFallback);
+  const bufB = await decodeFileAudio(fileB, windowSeconds + 2, noteFallback);
   const targetRate = 4000;
   const rawA = downsample(monoFromBuffer(bufA), bufA.sampleRate, targetRate);
   const rawB = downsample(monoFromBuffer(bufB), bufB.sampleRate, targetRate);
@@ -1031,7 +1320,12 @@ $('autoSync').onclick = async () => {
   try {
     // Yield so the status text paints before heavy work
     await new Promise(r => setTimeout(r, 30));
-    const result = await findAudioOffsets(states.a.file, states.b.file, windowSeconds);
+    const result = await findAudioOffsets(
+      states.a.file,
+      states.b.file,
+      windowSeconds,
+      msg => { status.textContent = msg; }
+    );
     applyOffsets(Number(result.offsetA.toFixed(3)), Number(result.offsetB.toFixed(3)));
     const lagMsg = result.offsetA >= result.offsetB
       ? `trimmed ${result.offsetA.toFixed(3)} s from Video A`
