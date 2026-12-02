@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.35</title>
+<title>ScopeCam Editor v0.36</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.35-LIVE · DECODED AUDIO MIX</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.36-LIVE · TOP VIDEO PLAY FIX</div>
 
-<h1>ScopeCam Editor <small>v0.35</small></h1>
+<h1>ScopeCam Editor <small>v0.36</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -867,7 +867,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.35 diagnostic',
+    'ScopeCam Editor v0.36 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -907,7 +907,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.35-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.36-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1506,27 +1506,28 @@ async function ensureDecodedAudio(id, onStatus) {
   if (decodedAudio[id]) return decodedAudio[id];
   const state = states[id];
   if (!state?.file) throw new Error('Video ' + id.toUpperCase() + ' is not loaded.');
-  const other = id === 'a' ? 'b' : 'a';
-  const seconds = Math.max(1, (clipDuration(id) || state.file.duration || 120) + 1);
+  // Do NOT park/unpark here — that was blanking the other preview (top video looked “dead”).
+  // Decode one clip at a time from its Blob while both <video> elements stay mounted.
+  const seconds = Math.max(1, (clipDuration(id) || 120) + 1);
   if (onStatus) onStatus('Decoding audio from Video ' + id.toUpperCase() + ' for mix…');
-  // Free the sibling from JS heap while decoding this clip’s audio.
-  const siblingHadFile = !!states[other]?.file;
-  if (siblingHadFile) await parkClipInIdb(other);
-  try {
-    const buf = await decodeFileAudio(state, seconds, onStatus);
-    decodedAudio[id] = buf;
-  } finally {
-    if (siblingHadFile && !states[other]?.file) {
-      try { await unparkClipFromIdb(other); } catch (e) {}
-      try {
-        const v = $('v' + other);
-        if (states[other]?.url) {
-          // keep restored preview; mute handled by audioMode
-        }
-      } catch (e) {}
-    }
-  }
+  const buf = await decodeFileAudio(state, seconds, onStatus);
+  decodedAudio[id] = buf;
+  await yieldToBrowser(60);
   return decodedAudio[id];
+}
+
+async function restorePreviewPair(resumeT) {
+  layout();
+  muteVideosForBufferMix();
+  await ensurePreviewHealthy('a');
+  await ensurePreviewHealthy('b');
+  if (Number.isFinite(resumeT)) {
+    try { seekProject(resumeT); } catch (e) {}
+  }
+  // Give WebKit a beat to attach decoders after any remount.
+  await yieldToBrowser(80);
+  layout();
+  muteVideosForBufferMix();
 }
 
 function scheduleBufferSources(slots, destNode, when, onStatus) {
@@ -1562,15 +1563,7 @@ async function startPreviewAudio(onStatus) {
   for (const slot of slots) {
     await ensureDecodedAudio(slot.id, onStatus);
   }
-  // Re-read slots after possible park/unpark (ordered videos still valid).
-  const liveSlots = audioSelection();
-  for (const slot of liveSlots) {
-    if (!decodedAudio[slot.id]) await ensureDecodedAudio(slot.id, onStatus);
-  }
-  // Park/unpark remounts can reset currentTime — restore shared timeline.
-  try { seekProject(resumeT); } catch (e) {}
-  await yieldToBrowser(40);
-  muteVideosForBufferMix();
+  await restorePreviewPair(resumeT);
   const finalSlots = audioSelection();
   const when = audioCtx.currentTime + 0.05;
   previewAudioNodes = scheduleBufferSources(finalSlots, audioMaster, when, onStatus);
@@ -1604,9 +1597,8 @@ $('masterPlay').onclick = async () => {
   if (preparingPreviewAudio) return;
   preparingPreviewAudio = true;
   try {
-    await ensurePreviewHealthy('a');
-    await ensurePreviewHealthy('b');
-    if (!va.src || !vb.src) {
+    await restorePreviewPair(Math.min(projectTime(va) || 0, duration() || 0));
+    if (!va.src || !vb.src || !states.a.file || !states.b.file) {
       transport.textContent = 'Choose both videos first.';
       return;
     }
@@ -1614,17 +1606,36 @@ $('masterPlay').onclick = async () => {
     const t = projectTime(va) >= duration() - 0.05 ? 0 : Math.min(projectTime(va), duration());
     seekProject(t);
     muteVideosForBufferMix();
-    transport.textContent = 'Preparing audio mix…';
-    try {
-      await startPreviewAudio(msg => { transport.textContent = msg; });
-    } catch (e) {
-      transport.textContent = 'Audio mix failed: ' + (e.message || e) + ' — playing muted video.';
+    const mode = $('audio').value;
+    if (mode !== 'none') {
+      transport.textContent = 'Preparing audio mix (videos stay loaded)…';
+      try {
+        await startPreviewAudio(msg => { transport.textContent = msg; });
+      } catch (e) {
+        transport.textContent = 'Audio mix failed: ' + (e.message || e) + ' — playing muted video.';
+        stopPreviewAudio();
+      }
+      await restorePreviewPair(t);
     }
     if (audioCtx) await audioCtx.resume().catch(() => {});
-    const results = await Promise.allSettled([va.play(), vb.play()]);
+    muteVideosForBufferMix();
+    // Start bottom then top — on some iPhones starting the heavy top clip second is more reliable.
+    const results = [];
+    try { results.push(await vb.play().then(() => ({ status: 'fulfilled' })).catch(e => ({ status: 'rejected', reason: e }))); }
+    catch (e) { results.push({ status: 'rejected', reason: e }); }
+    await yieldToBrowser(30);
+    try { results.push(await va.play().then(() => ({ status: 'fulfilled' })).catch(e => ({ status: 'rejected', reason: e }))); }
+    catch (e) { results.push({ status: 'rejected', reason: e }); }
+    // If top failed, remount once and retry.
+    if (va.paused) {
+      await ensurePreviewHealthy('a');
+      seekProject(Math.min(projectTime(vb) || t, duration() || t));
+      muteVideosForBufferMix();
+      try { await va.play(); } catch (e) {}
+    }
     playbackStatus();
     if (results.some(r => r.status === 'rejected')) {
-      transport.textContent += ' | Request rejected: ' + results.filter(r => r.status === 'rejected').map(r => r.reason.name).join(', ');
+      transport.textContent += ' | Request rejected: ' + results.filter(r => r.status === 'rejected').map(r => (r.reason && r.reason.name) || 'error').join(', ');
     }
   } finally {
     preparingPreviewAudio = false;
@@ -2721,6 +2732,7 @@ $('export').onclick = async () => {
       }
       dest = audioCtx.createMediaStreamDestination();
       // Mix decoded buffers into the recorder — independent of muted <video> elements.
+      await restorePreviewPair(rangeStart);
     }
     await Promise.all([seek(va), seek(vb)]);
     paint();
