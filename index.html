@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.27</title>
+<title>ScopeCam Editor v0.28</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,7 +52,7 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<h1>ScopeCam Editor <small>v0.27</small></h1>
+<h1>ScopeCam Editor <small>v0.28</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -74,7 +74,7 @@ button,select{touch-action:manipulation}
 
 <section id="imports">
   <h2>Import recordings</h2>
-  <p>Each clip is copied once into this browser’s memory when you choose it (progress shows below). Choosing Video B will not clear Video A. Auto-sync reads those memory copies only and remounts a preview if the browser emptied it. The native file picker may still say “No file chosen” — the status line below each button is what counts.</p>
+  <p>Each clip is copied once into this browser’s memory when you choose it (progress shows below). Choosing Video B will not clear Video A. Auto-sync reads those memory copies only, never re-imports via the file inputs, and always remounts both previews from memory before applying offsets. The native file picker may still say “No file chosen” — the status line below each button is what counts.</p>
   <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
   <p id="aInfo" class="file-info" role="status">No file selected.</p>
   <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
@@ -351,9 +351,10 @@ function updateFileInfo(id, extra) {
     info.textContent = 'No file selected.';
     return;
   }
-  const ready = Number.isFinite($('v' + id).duration);
+  const dur = clipDuration(id);
+  const ready = Number.isFinite(dur);
   info.textContent = `Loaded: ${s.file.name} · ${formatBytes(s.file.size)}` +
-    (ready ? ` · ${$('v' + id).duration.toFixed(1)} s` : ' · loading preview…') +
+    (ready ? ` · ${dur.toFixed(1)} s` : ' · loading preview…') +
     (s.buffer ? ' · ready for auto-sync' : '');
 }
 
@@ -370,14 +371,32 @@ function readBlobAsArrayBuffer(blob, onProgress) {
   });
 }
 
-/** Put our session File back into the picker so the UI does not show “No file chosen”. */
-const reflectingInputs = new Set();
+/**
+ * Programmatic input.files writes fire `change` on iOS Safari — often AFTER
+ * microtasks. Hold a generation token across macrotasks so those echoes never
+ * restart import / wipe the sibling clip.
+ */
+const reflectingInputs = new Map(); // id -> generation
+let suppressFileChanges = 0;
+
+function beginSuppressFileChanges() {
+  suppressFileChanges++;
+  return () => {
+    suppressFileChanges = Math.max(0, suppressFileChanges - 1);
+  };
+}
+
+function isFileChangeIgnored(id) {
+  return suppressFileChanges > 0 || reflectingInputs.has(id);
+}
+
 function reflectFileInInput(id, file) {
   const input = $(id);
   if (!input || !file || typeof DataTransfer === 'undefined') return;
   if (!(file instanceof Blob)) return;
+  const gen = (reflectingInputs.get(id) || 0) + 1;
+  reflectingInputs.set(id, gen);
   try {
-    reflectingInputs.add(id);
     const dt = new DataTransfer();
     const asFile = file instanceof File
       ? file
@@ -386,9 +405,14 @@ function reflectFileInInput(id, file) {
     input.files = dt.files;
   } catch (e) {
     // Some browsers block assigning input.files; session state still keeps the clip.
-  } finally {
-    queueMicrotask(() => reflectingInputs.delete(id));
   }
+  const release = () => {
+    if (reflectingInputs.get(id) === gen) reflectingInputs.delete(id);
+  };
+  // Do NOT use queueMicrotask — iOS defers change past that.
+  setTimeout(release, 0);
+  setTimeout(release, 250);
+  setTimeout(release, 1000);
 }
 
 function previewHealthy(v) {
@@ -401,37 +425,59 @@ function previewHealthy(v) {
   );
 }
 
+function rememberClipMeta(id) {
+  const s = states[id];
+  const v = $('v' + id);
+  if (!s || !v) return;
+  if (Number.isFinite(v.duration) && v.duration > 0) s.duration = v.duration;
+  if (v.videoWidth) s.videoWidth = v.videoWidth;
+  if (v.videoHeight) s.videoHeight = v.videoHeight;
+}
+
+function clipDuration(id) {
+  const v = $('v' + id);
+  if (v && Number.isFinite(v.duration) && v.duration > 0) return v.duration;
+  const cached = states[id]?.duration;
+  return Number.isFinite(cached) && cached > 0 ? cached : NaN;
+}
+
 /**
- * Remount preview from the durable in-memory buffer with a fresh object URL.
- * Re-assigning the same URL string is often a no-op on WebKit after emptied.
+ * Remount preview from the durable in-memory File with a NEW object URL.
+ * Never slice the ArrayBuffer here (full copies under memory pressure emptied
+ * the sibling <video> on iPhone). Never reflect into the file input (that
+ * re-enters change handlers on iOS).
  */
 async function forceRemountPreview(id) {
   const s = states[id];
   const v = $('v' + id);
   if (!s?.buffer || !s.file) return false;
-  const type = s.file.type || 'video/mp4';
+  const endSuppress = beginSuppressFileChanges();
   const resumeAt = Number.isFinite(v.currentTime) ? v.currentTime : 0;
-  v.pause();
-  if (s.url) {
-    try { URL.revokeObjectURL(s.url); } catch (e) {}
-    s.url = null;
-  }
-  v.removeAttribute('src');
-  v.load();
-  const previewBlob = new Blob([s.buffer.slice(0)], { type });
-  s.url = URL.createObjectURL(previewBlob);
-  v.src = s.url;
   try {
-    await waitForMediaMetadata(v);
-    if (resumeAt > 0.05 && Number.isFinite(v.duration) && resumeAt < v.duration) {
-      try { v.currentTime = resumeAt; } catch (e) {}
+    v.pause();
+    if (s.url) {
+      try { URL.revokeObjectURL(s.url); } catch (e) {}
+      s.url = null;
     }
-    reflectFileInInput(id, s.file);
-    updateFileInfo(id);
-    return previewHealthy(v);
-  } catch (e) {
-    updateFileInfo(id);
-    return false;
+    v.removeAttribute('src');
+    try { v.load(); } catch (e) {}
+    // Unique object URL from the existing memory File — no extra ArrayBuffer copy.
+    s.url = URL.createObjectURL(s.file);
+    v.src = s.url;
+    try {
+      await waitForMediaMetadata(v);
+      rememberClipMeta(id);
+      if (resumeAt > 0.05 && Number.isFinite(v.duration) && resumeAt < v.duration) {
+        try { v.currentTime = resumeAt; } catch (e) {}
+      }
+      updateFileInfo(id);
+      return previewHealthy(v);
+    } catch (e) {
+      updateFileInfo(id);
+      return false;
+    }
+  } finally {
+    endSuppress();
   }
 }
 
@@ -440,7 +486,7 @@ async function ensurePreviewHealthy(id) {
   const v = $('v' + id);
   if (!s?.buffer || !s.file) return false;
   if (previewHealthy(v)) {
-    reflectFileInInput(id, s.file);
+    rememberClipMeta(id);
     return true;
   }
   return forceRemountPreview(id);
@@ -448,10 +494,15 @@ async function ensurePreviewHealthy(id) {
 
 /** After importing one clip, repair the other if WebKit emptied it under memory pressure. */
 async function repairSiblingPreviews(exceptId) {
-  for (const id of ['a', 'b']) {
-    if (id === exceptId) continue;
-    if (!states[id]?.buffer) continue;
-    await ensurePreviewHealthy(id);
+  const endSuppress = beginSuppressFileChanges();
+  try {
+    for (const id of ['a', 'b']) {
+      if (id === exceptId) continue;
+      if (!states[id]?.buffer || !states[id]?.file) continue;
+      await ensurePreviewHealthy(id);
+    }
+  } finally {
+    endSuppress();
   }
 }
 
@@ -459,7 +510,7 @@ async function repairSiblingPreviews(exceptId) {
  * Import path: FileReader-copy picker bytes once into memory, then attach a single
  * File/Blob preview URL. Never use picker.slice() (that stays tied to the input on
  * iPhone and dies when the other file is chosen). Keep only buffer + one File —
- * not a third full-byte Blob copy.
+ * not a third full-byte Blob copy. Never touch the other clip’s state.
  */
 async function loadImportFromPicker(id, picked) {
   const s = states[id];
@@ -467,61 +518,77 @@ async function loadImportFromPicker(id, picked) {
   const name = picked.name || 'video.mp4';
   const type = picked.type || 'video/mp4';
   const size = picked.size || 0;
+  const endSuppress = beginSuppressFileChanges();
 
-  v.pause();
-  if (s.url) {
-    URL.revokeObjectURL(s.url);
-    s.url = null;
-  }
-  v.removeAttribute('src');
-  v.load();
-
-  s.file = null;
-  s.buffer = null;
-  s.bufferPromise = null;
-  s.events = [];
-  s.played = false;
-  updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… 0%`);
-
-  const ab = await readBlobAsArrayBuffer(picked, pct => {
-    updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… ${pct}%`);
-  });
-
-  // One memory-backed File for preview + metadata. Sync uses s.buffer only.
-  let memFile;
   try {
-    memFile = new File([ab], name, { type, lastModified: Date.now() });
-  } catch (e) {
-    memFile = new Blob([ab], { type });
-    memFile.name = name;
-  }
+    v.pause();
+    if (s.url) {
+      try { URL.revokeObjectURL(s.url); } catch (e) {}
+      s.url = null;
+    }
+    v.removeAttribute('src');
+    try { v.load(); } catch (e) {}
 
-  s.buffer = ab;
-  s.bufferPromise = Promise.resolve(ab);
-  s.file = memFile;
-  s.url = URL.createObjectURL(memFile);
-  v.src = s.url;
-  updateFileInfo(id, `Importing “${name}”… loading preview`);
-  try {
-    await waitForMediaMetadata(v);
-    reflectFileInInput(id, memFile);
-  } catch (e) {
-    // Keep the in-memory file even if this browser cannot decode the video track yet.
-    updateFileInfo(id, `Loaded “${name}” (${formatBytes(size)}) — preview metadata unavailable (${e.message || e}). Auto-sync may still work.`);
+    // Clear ONLY this clip — never the sibling.
+    s.file = null;
+    s.buffer = null;
+    s.bufferPromise = null;
+    s.duration = NaN;
+    s.videoWidth = 0;
+    s.videoHeight = 0;
+    s.events = [];
+    s.played = false;
+    updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… 0%`);
+
+    const ab = await readBlobAsArrayBuffer(picked, pct => {
+      updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… ${pct}%`);
+    });
+
+    // One memory-backed File for preview + metadata. Sync uses s.buffer only.
+    let memFile;
+    try {
+      memFile = new File([ab], name, { type, lastModified: Date.now() });
+    } catch (e) {
+      memFile = new Blob([ab], { type });
+      memFile.name = name;
+    }
+
+    s.buffer = ab;
+    s.bufferPromise = Promise.resolve(ab);
+    s.file = memFile;
+    s.url = URL.createObjectURL(memFile);
+    v.src = s.url;
+    updateFileInfo(id, `Importing “${name}”… loading preview`);
+    try {
+      await waitForMediaMetadata(v);
+      rememberClipMeta(id);
+    } catch (e) {
+      // Keep the in-memory file even if this browser cannot decode the video track yet.
+      updateFileInfo(id, `Loaded “${name}” (${formatBytes(size)}) — preview metadata unavailable (${e.message || e}). Auto-sync may still work.`);
+      await repairSiblingPreviews(id);
+      reflectFileInInput(id, memFile);
+      return;
+    }
+    layout();
+    updateFileInfo(id);
+    // Choosing B must not leave A blank if the browser dropped A's media during the copy.
     await repairSiblingPreviews(id);
-    return;
+    await ensurePreviewHealthy(id);
+    layout();
+    updateFileInfo(id);
+    // Reflect AFTER repairs so iOS change echoes cannot re-enter mid-import.
+    reflectFileInInput(id, memFile);
+  } finally {
+    endSuppress();
   }
-  layout();
-  updateFileInfo(id);
-  // Choosing B must not leave A blank if the browser dropped A's media during the copy.
-  await repairSiblingPreviews(id);
-  await ensurePreviewHealthy(id);
-  layout();
-  updateFileInfo(id);
 }
 
 async function getCachedArrayBuffer(fileState, onStatus) {
-  if (fileState.buffer) return fileState.buffer.slice(0);
+  const buf = fileState && fileState.buffer;
+  if (buf && typeof buf.byteLength === 'number' && buf.byteLength > 0) {
+    // Fresh copy: MP4Box / decodeAudioData may detach their argument.
+    return buf.slice(0);
+  }
   throw new Error(
     'Missing in-memory copy of “' +
     ((fileState.file && fileState.file.name) || 'video') +
@@ -535,6 +602,7 @@ for (const id of ['a', 'b']) {
     id,
     file: null, url: null, events: [], played: false,
     buffer: null, bufferPromise: null,
+    duration: NaN, videoWidth: 0, videoHeight: 0,
     importing: false
   };
 
@@ -569,16 +637,15 @@ for (const id of ['a', 'b']) {
     }
   });
   $(id).addEventListener('change', async () => {
-    if (reflectingInputs.has(id)) return;
+    // Programmatic DataTransfer assignment on iOS fires change late — never re-import.
+    if (isFileChangeIgnored(id)) return;
     const f = $(id).files[0];
-    // Picker may clear later; restore label from session file instead of wiping.
-    if (!f) {
-      if (s.file) reflectFileInInput(id, s.file);
-      return;
-    }
+    // Empty change (picker cleared / iOS echo): keep session state; do not bounce reflect
+    // (reflect → change loops were wiping the other clip).
+    if (!f) return;
     if (s.importing) return;
-    // Ignore echo from reflectFileInInput when it is the same session file.
-    if (s.file && s.file.name === f.name && s.file.size === f.size && s.buffer && s.url) {
+    // Same session clip echo — ignore even while url is briefly null during remount.
+    if (s.file && s.buffer && (f === s.file || (s.file.name === f.name && s.file.size === f.size))) {
       return;
     }
     s.importing = true;
@@ -609,7 +676,7 @@ for (const id of ['a', 'b']) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.27 diagnostic',
+    'ScopeCam Editor v0.28 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -639,7 +706,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.27-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.28-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1236,8 +1303,10 @@ function seekProject(t) {
   vb.currentTime = t + offsetB;
 }
 function duration() {
-  return Number.isFinite(va.duration) && Number.isFinite(vb.duration)
-    ? Math.max(0, Math.min(va.duration - offsetA, vb.duration - offsetB))
+  const durA = clipDuration('a');
+  const durB = clipDuration('b');
+  return Number.isFinite(durA) && Number.isFinite(durB)
+    ? Math.max(0, Math.min(durA - offsetA, durB - offsetB))
     : 0;
 }
 function trimRange() {
@@ -1284,7 +1353,9 @@ $('resetTrim').onclick = () => {
 };
 
 function applyOffsets(a, b) {
-  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0 || !Number.isFinite(va.duration) || !Number.isFinite(vb.duration) || a > va.duration - 0.1 || b > vb.duration - 0.1) {
+  const durA = clipDuration('a');
+  const durB = clipDuration('b');
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0 || !Number.isFinite(durA) || !Number.isFinite(durB) || a > durA - 0.1 || b > durB - 0.1) {
     $('offsetStatus').textContent = 'Choose both clips and valid start points.';
     return false;
   }
@@ -1294,12 +1365,13 @@ function applyOffsets(a, b) {
   offsetB = b;
   $('offsetA').value = a;
   $('offsetB').value = b;
-  seekProject(0);
+  try { seekProject(0); } catch (e) {}
   updateTrim(true);
   refreshTimeline();
   estimate();
   refreshOverlay();
-  $('offsetStatus').textContent = 'Shared duration: ' + duration().toFixed(2) + ' s';
+  const shared = Math.max(0, Math.min(durA - offsetA, durB - offsetB));
+  $('offsetStatus').textContent = 'Shared duration: ' + shared.toFixed(2) + ' s';
   return true;
 }
 $('applyOffsets').onclick = () => applyOffsets(Number($('offsetA').value), Number($('offsetB').value));
@@ -1307,13 +1379,13 @@ $('resetOffsets').onclick = () => applyOffsets(0, 0);
 
 for (const id of ['a', 'b']) {
   $(id).addEventListener('change', () => {
-    if (reflectingInputs.has(id)) return;
+    if (isFileChangeIgnored(id)) return;
     // Ignore empty change events some browsers fire when the picker is cleared.
     if (!$(id).files[0]) return;
     const s = states[id];
     const f = $(id).files[0];
     // Same-file reflect echo — do not reset sync state.
-    if (s?.file && s.file.name === f.name && s.file.size === f.size && s.buffer) return;
+    if (s?.file && s.buffer && (f === s.file || (s.file.name === f.name && s.file.size === f.size))) return;
     va.pause();
     vb.pause();
     offsetA = offsetB = 0;
@@ -1738,13 +1810,26 @@ function likelyContainerNeedsDemux(file) {
   );
 }
 
-async function waitForMediaMetadata(media) {
+async function waitForMediaMetadata(media, timeoutMs = 20000) {
   if (media.readyState >= 1 && Number.isFinite(media.duration)) return;
   await new Promise((resolve, reject) => {
-    const onMeta = () => resolve();
-    const onErr = () => reject(new Error('Media element could not load this file.'));
-    media.addEventListener('loadedmetadata', onMeta, { once: true });
-    media.addEventListener('error', onErr, { once: true });
+    let settled = false;
+    const done = fn => event => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      media.removeEventListener('loadedmetadata', onMeta);
+      media.removeEventListener('error', onErr);
+      fn(event);
+    };
+    const onMeta = done(() => resolve());
+    const onErr = done(() => reject(new Error('Media element could not load this file.')));
+    const timer = setTimeout(
+      done(() => reject(new Error('Timed out waiting for video metadata.'))),
+      timeoutMs
+    );
+    media.addEventListener('loadedmetadata', onMeta);
+    media.addEventListener('error', onErr);
   });
 }
 
@@ -1963,8 +2048,13 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
   const errors = [];
   const preferDemux = likelyContainerNeedsDemux(file) || (file.size || 0) > 12 * 1048576;
 
-  // Sync must use the import-time buffer only — never re-read the preview-backed File/Blob.
-  const preloadedBuffer = await getCachedArrayBuffer(fileState, onStatus);
+  // Sync must use the import-time buffer only — never file.arrayBuffer() / preview File reads.
+  let preloadedBuffer = await getCachedArrayBuffer(fileState, onStatus);
+
+  async function refreshPreloaded() {
+    preloadedBuffer = await getCachedArrayBuffer(fileState, onStatus);
+    return preloadedBuffer;
+  }
 
   if (preferDemux) {
     try {
@@ -1976,6 +2066,8 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
           `Demux failed for “${file.name}”. Trying other audio extract methods…`
         );
       }
+      // MP4Box may detach the working slice — take a fresh copy for fallbacks.
+      try { await refreshPreloaded(); } catch (e) {}
     }
   }
 
@@ -1987,6 +2079,7 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
       return await decodeAudioDataFromFile(file, preloadedBuffer);
     } catch (directErr) {
       errors.push('direct: ' + (directErr && directErr.message ? directErr.message : directErr));
+      try { await refreshPreloaded(); } catch (e) {}
     }
   }
 
@@ -1995,12 +2088,12 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
       return await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
     } catch (demuxErr) {
       errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
+      try { await refreshPreloaded(); } catch (e) {}
     }
   }
 
-  // Do not play the same clip in a hidden <video> for containers that need demux.
-  // Extra decoder sessions have cleared live previews on some WebKit/iPhone builds.
-  // Also avoid createObjectURL on the preview-backed File — use a buffer-backed temp Blob.
+  // Do not play the live preview <video> for probe decode — that clears siblings on WebKit.
+  // Skip element fallback for large/iPhone containers (demux is the supported path).
   if (!preferDemux) {
     try {
       if (onStatus) onStatus(`Extracting audio by playing “${file.name}”…`);
@@ -2088,12 +2181,17 @@ $('autoSync').onclick = async () => {
     status.textContent = 'Choose both videos and wait until each status line says “ready for auto-sync”.';
     return;
   }
-  // Repair emptied previews before requiring duration (WebKit may have dropped media).
+  // Need durations for offset bounds — use live or cached; do not clear state if preview is empty.
   status.textContent = 'Checking previews…';
-  const okA = await ensurePreviewHealthy('a');
-  const okB = await ensurePreviewHealthy('b');
-  if (!okA || !okB || !Number.isFinite(va.duration) || !Number.isFinite(vb.duration)) {
-    status.textContent = 'Could not restore one or both video previews. Re-choose the missing clip.';
+  const endPre = beginSuppressFileChanges();
+  try {
+    await ensurePreviewHealthy('a');
+    await ensurePreviewHealthy('b');
+  } finally {
+    endPre();
+  }
+  if (!Number.isFinite(clipDuration('a')) || !Number.isFinite(clipDuration('b'))) {
+    status.textContent = 'Could not read duration for one or both clips. Clips are still in memory — try Play both, then Auto-sync again.';
     updateFileInfo('a');
     updateFileInfo('b');
     return;
@@ -2104,6 +2202,7 @@ $('autoSync').onclick = async () => {
   va.pause();
   vb.pause();
   status.textContent = 'Analyzing audio from in-memory copies…';
+  const endSync = beginSuppressFileChanges();
   try {
     await new Promise(r => setTimeout(r, 30));
     const result = await findAudioOffsets(
@@ -2112,12 +2211,20 @@ $('autoSync').onclick = async () => {
       windowSeconds,
       msg => { status.textContent = msg; }
     );
-    // WebKit may empty <video> during demux/decode even when src string is unchanged.
-    status.textContent = 'Restoring previews…';
-    const restoredA = await ensurePreviewHealthy('a');
-    const restoredB = await ensurePreviewHealthy('b');
+    // Always remount BOTH from memory with NEW object URLs before applying offsets.
+    // Soft health checks are not enough — WebKit often leaves a stale blank frame.
+    status.textContent = 'Remounting both previews…';
+    let restoredA = await forceRemountPreview('a');
+    let restoredB = await forceRemountPreview('b');
+    // Remounting B can empty A again under iOS memory pressure — verify both.
+    if (restoredA && restoredB) {
+      if (!previewHealthy(va)) restoredA = await forceRemountPreview('a');
+      if (!previewHealthy(vb)) restoredB = await forceRemountPreview('b');
+    }
     if (!restoredA || !restoredB) {
-      status.textContent = 'Audio sync finished but a preview could not be restored. Re-choose the blank clip.';
+      // Keep buffers/files — never wipe on remount failure.
+      status.textContent =
+        'Audio sync finished but a preview could not be remounted. Both clips are still in memory — tap Play both. Offsets were not applied; try Auto-sync again after play.';
       updateFileInfo('a');
       updateFileInfo('b');
       return;
@@ -2127,7 +2234,7 @@ $('autoSync').onclick = async () => {
       Number(result.offsetB.toFixed(3))
     );
     if (!applied) {
-      status.textContent = 'Audio sync found offsets but could not apply them (previews missing duration). Try Auto-sync again.';
+      status.textContent = 'Audio sync found offsets but could not apply them (missing duration). Clips are still loaded — try Auto-sync again.';
       updateFileInfo('a');
       updateFileInfo('b');
       return;
@@ -2142,12 +2249,15 @@ $('autoSync').onclick = async () => {
     updateFileInfo('a');
     updateFileInfo('b');
   } catch (e) {
-    await ensurePreviewHealthy('a');
-    await ensurePreviewHealthy('b');
+    try {
+      await forceRemountPreview('a');
+      await forceRemountPreview('b');
+    } catch (remountErr) {}
     status.textContent = 'Auto-sync failed: ' + (e.message || e);
     updateFileInfo('a');
     updateFileInfo('b');
   } finally {
+    endSync();
     btn.disabled = false;
   }
 };
