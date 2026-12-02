@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.28</title>
+<title>ScopeCam Editor v0.29</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,7 +52,7 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<h1>ScopeCam Editor <small>v0.28</small></h1>
+<h1>ScopeCam Editor <small>v0.29</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -74,7 +74,7 @@ button,select{touch-action:manipulation}
 
 <section id="imports">
   <h2>Import recordings</h2>
-  <p>Each clip is copied once into this browser’s memory when you choose it (progress shows below). Choosing Video B will not clear Video A. Auto-sync reads those memory copies only, never re-imports via the file inputs, and always remounts both previews from memory before applying offsets. The native file picker may still say “No file chosen” — the status line below each button is what counts.</p>
+  <p>Each clip is copied once into this browser’s memory when you choose it (progress shows below). Choosing Video B will not clear Video A. Auto-sync reads those memory copies only and does <strong>not</strong> tear down the video players afterward (that was wiping clips on iPhone). The native file picker may still say “No file chosen” — the status line below each button is what counts.</p>
   <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
   <p id="aInfo" class="file-info" role="status">No file selected.</p>
   <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
@@ -390,29 +390,13 @@ function isFileChangeIgnored(id) {
   return suppressFileChanges > 0 || reflectingInputs.has(id);
 }
 
-function reflectFileInInput(id, file) {
-  const input = $(id);
-  if (!input || !file || typeof DataTransfer === 'undefined') return;
-  if (!(file instanceof Blob)) return;
-  const gen = (reflectingInputs.get(id) || 0) + 1;
-  reflectingInputs.set(id, gen);
-  try {
-    const dt = new DataTransfer();
-    const asFile = file instanceof File
-      ? file
-      : new File([file], file.name || 'video.mp4', { type: file.type || 'video/mp4' });
-    dt.items.add(asFile);
-    input.files = dt.files;
-  } catch (e) {
-    // Some browsers block assigning input.files; session state still keeps the clip.
-  }
-  const release = () => {
-    if (reflectingInputs.get(id) === gen) reflectingInputs.delete(id);
-  };
-  // Do NOT use queueMicrotask — iOS defers change past that.
-  setTimeout(release, 0);
-  setTimeout(release, 250);
-  setTimeout(release, 1000);
+/**
+ * Intentionally a no-op. Writing input.files on iOS Safari fires late `change`
+ * events that re-enter import and wipe the sibling clip. Session state + the
+ * status line below the picker are the source of truth.
+ */
+function reflectFileInInput() {
+  /* no-op on purpose */
 }
 
 function previewHealthy(v) {
@@ -443,9 +427,8 @@ function clipDuration(id) {
 
 /**
  * Remount preview from the durable in-memory File with a NEW object URL.
- * Never slice the ArrayBuffer here (full copies under memory pressure emptied
- * the sibling <video> on iPhone). Never reflect into the file input (that
- * re-enters change handlers on iOS).
+ * Critical for iPhone: never blank the element first (removeAttribute/load).
+ * Assign the new URL, wait for metadata, then revoke the old URL.
  */
 async function forceRemountPreview(id) {
   const s = states[id];
@@ -453,28 +436,32 @@ async function forceRemountPreview(id) {
   if (!s?.buffer || !s.file) return false;
   const endSuppress = beginSuppressFileChanges();
   const resumeAt = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+  const oldUrl = s.url;
   try {
-    v.pause();
-    if (s.url) {
-      try { URL.revokeObjectURL(s.url); } catch (e) {}
-      s.url = null;
-    }
-    v.removeAttribute('src');
-    try { v.load(); } catch (e) {}
-    // Unique object URL from the existing memory File — no extra ArrayBuffer copy.
-    s.url = URL.createObjectURL(s.file);
-    v.src = s.url;
+    try { v.pause(); } catch (e) {}
+    const newUrl = URL.createObjectURL(s.file);
+    s.url = newUrl;
+    v.src = newUrl;
     try {
       await waitForMediaMetadata(v);
       rememberClipMeta(id);
       if (resumeAt > 0.05 && Number.isFinite(v.duration) && resumeAt < v.duration) {
         try { v.currentTime = resumeAt; } catch (e) {}
       }
+      if (oldUrl && oldUrl !== newUrl) {
+        try { URL.revokeObjectURL(oldUrl); } catch (e) {}
+      }
       updateFileInfo(id);
       return previewHealthy(v);
     } catch (e) {
+      // Roll back to previous URL if the new one failed.
+      if (oldUrl) {
+        s.url = oldUrl;
+        try { v.src = oldUrl; } catch (err) {}
+      }
+      try { URL.revokeObjectURL(newUrl); } catch (err) {}
       updateFileInfo(id);
-      return false;
+      return previewHealthy(v);
     }
   } finally {
     endSuppress();
@@ -676,7 +663,7 @@ for (const id of ['a', 'b']) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.28 diagnostic',
+    'ScopeCam Editor v0.29 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -706,7 +693,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.28-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.29-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1822,12 +1809,11 @@ async function waitForMediaMetadata(media, timeoutMs = 20000) {
       media.removeEventListener('error', onErr);
       fn(event);
     };
+    let timer = 0;
     const onMeta = done(() => resolve());
     const onErr = done(() => reject(new Error('Media element could not load this file.')));
-    const timer = setTimeout(
-      done(() => reject(new Error('Timed out waiting for video metadata.'))),
-      timeoutMs
-    );
+    const onTimeout = done(() => reject(new Error('Timed out waiting for video metadata.')));
+    timer = setTimeout(onTimeout, timeoutMs);
     media.addEventListener('loadedmetadata', onMeta);
     media.addEventListener('error', onErr);
   });
@@ -2181,14 +2167,16 @@ $('autoSync').onclick = async () => {
     status.textContent = 'Choose both videos and wait until each status line says “ready for auto-sync”.';
     return;
   }
-  // Need durations for offset bounds — use live or cached; do not clear state if preview is empty.
-  status.textContent = 'Checking previews…';
-  const endPre = beginSuppressFileChanges();
-  try {
-    await ensurePreviewHealthy('a');
-    await ensurePreviewHealthy('b');
-  } finally {
-    endPre();
+  // Prefer cached durations — do NOT remount just to read duration (remounts wipe iPhone players).
+  status.textContent = 'Checking clips…';
+  if (!Number.isFinite(clipDuration('a')) || !Number.isFinite(clipDuration('b'))) {
+    const endPre = beginSuppressFileChanges();
+    try {
+      if (!Number.isFinite(clipDuration('a'))) await ensurePreviewHealthy('a');
+      if (!Number.isFinite(clipDuration('b'))) await ensurePreviewHealthy('b');
+    } finally {
+      endPre();
+    }
   }
   if (!Number.isFinite(clipDuration('a')) || !Number.isFinite(clipDuration('b'))) {
     status.textContent = 'Could not read duration for one or both clips. Clips are still in memory — try Play both, then Auto-sync again.';
@@ -2211,24 +2199,9 @@ $('autoSync').onclick = async () => {
       windowSeconds,
       msg => { status.textContent = msg; }
     );
-    // Always remount BOTH from memory with NEW object URLs before applying offsets.
-    // Soft health checks are not enough — WebKit often leaves a stale blank frame.
-    status.textContent = 'Remounting both previews…';
-    let restoredA = await forceRemountPreview('a');
-    let restoredB = await forceRemountPreview('b');
-    // Remounting B can empty A again under iOS memory pressure — verify both.
-    if (restoredA && restoredB) {
-      if (!previewHealthy(va)) restoredA = await forceRemountPreview('a');
-      if (!previewHealthy(vb)) restoredB = await forceRemountPreview('b');
-    }
-    if (!restoredA || !restoredB) {
-      // Keep buffers/files — never wipe on remount failure.
-      status.textContent =
-        'Audio sync finished but a preview could not be remounted. Both clips are still in memory — tap Play both. Offsets were not applied; try Auto-sync again after play.';
-      updateFileInfo('a');
-      updateFileInfo('b');
-      return;
-    }
+    // Do NOT remount both players after sync — that was blanking iPhone previews.
+    // Apply offsets with a seek only; remount only if a player was actually emptied.
+    status.textContent = 'Applying sync offsets…';
     const applied = applyOffsets(
       Number(result.offsetA.toFixed(3)),
       Number(result.offsetB.toFixed(3))
@@ -2239,6 +2212,8 @@ $('autoSync').onclick = async () => {
       updateFileInfo('b');
       return;
     }
+    if (!previewHealthy(va)) await forceRemountPreview('a');
+    if (!previewHealthy(vb)) await forceRemountPreview('b');
     const lagMsg = result.offsetA >= result.offsetB
       ? `trimmed ${result.offsetA.toFixed(3)} s from Video A`
       : `trimmed ${result.offsetB.toFixed(3)} s from Video B`;
@@ -2249,9 +2224,10 @@ $('autoSync').onclick = async () => {
     updateFileInfo('a');
     updateFileInfo('b');
   } catch (e) {
+    // Keep whatever is on screen; only remount if blank.
     try {
-      await forceRemountPreview('a');
-      await forceRemountPreview('b');
+      if (!previewHealthy(va) && states.a.file) await forceRemountPreview('a');
+      if (!previewHealthy(vb) && states.b.file) await forceRemountPreview('b');
     } catch (remountErr) {}
     status.textContent = 'Auto-sync failed: ' + (e.message || e);
     updateFileInfo('a');
