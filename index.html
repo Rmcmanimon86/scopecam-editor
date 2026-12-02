@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.31</title>
+<title>ScopeCam Editor v0.32</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.31-LIVE · IF YOU SEE THIS PINK BAR YOU HAVE THE NEW APP</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.32-LIVE · IF YOU SEE THIS PINK BAR YOU HAVE THE NEW APP</div>
 
-<h1>ScopeCam Editor <small>v0.30</small></h1>
+<h1>ScopeCam Editor <small>v0.32</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -821,7 +821,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.31 diagnostic',
+    'ScopeCam Editor v0.32 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -858,7 +858,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.31-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.32-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
