@@ -6,9 +6,10 @@ Browser-based dual-camera editor for aligning two recordings of the same event i
 - Import two local videos (files stay on your device)
 - Manual trim/sync offsets
 - **Audio auto-sync** via envelope cross-correlation
-  - Auto-sync reads bytes via `fetch(blobURL)` / FileReader so previews stay attached
+  - Each import is FileReader-copied once into memory; previews use that durable copy (not a picker `slice()`)
+  - Choosing the second clip repairs the first preview if the browser emptied it
+  - Auto-sync analyzes only the cached buffers and force-remounts emptied previews before applying offsets
   - **MP4/MOV AAC demux first** for large/iPhone containers (avoids a slow full-file decode that usually fails)
-  - Cached one-time file reads + playback fallbacks when needed
 - Shared timeline, framing, overlays
 - Elapsed overlay time as `SS:th` (seconds : tenths+hundredths)
 - **Saved exports library** (IndexedDB in this browser) with a dedicated Saved tab
