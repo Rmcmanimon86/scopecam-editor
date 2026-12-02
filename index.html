@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.21</title>
+<title>ScopeCam Editor v0.22</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -51,7 +51,7 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<h1>ScopeCam Editor <small>v0.21</small></h1>
+<h1>ScopeCam Editor <small>v0.22</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -68,7 +68,7 @@ button,select{touch-action:manipulation}
 <div id="viewEditor" class="view-panel" role="tabpanel" aria-labelledby="tabEditor">
 <section>
   <h2>Vertical video preview</h2>
-  <p>Choose two recordings of the same event. Files stay on your device. Align them manually or with audio auto-sync, trim the shared range, preview the vertical collage, then export a split-screen video. Elapsed overlay time shows seconds on the left, tenths and hundredths on the right.</p>
+  <p>Upload your scope cam and secondary videos. Synchronize them manually or with audio auto-sync, trim the shared range, add optional overlays for title, elapsed time, or other information, preview the vertical collage, then export a split-screen video.</p>
 </section>
 
 <section id="imports">
@@ -89,6 +89,7 @@ button,select{touch-action:manipulation}
         <option value="none">Both muted</option>
         <option value="a">Top only</option>
         <option value="b">Bottom only</option>
+        <option value="both">Neither muted</option>
       </select>
     </label>
     <label>Shared timeline <input id="timeline" type="range" min="0" max="0" step="0.01" value="0" disabled style="width:100%"></label>
@@ -392,7 +393,7 @@ for (const id of ['a', 'b']) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.21 diagnostic',
+    'ScopeCam Editor v0.22 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -422,7 +423,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.21-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.22-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -972,7 +973,12 @@ queueMicrotask(refreshOverlay);
 
 const transport = $('transport');
 function audioMode() {
-  ordered().forEach((v, i) => v.muted = $('audio').value !== (i === 0 ? 'a' : 'b'));
+  const mode = $('audio').value;
+  ordered().forEach((v, i) => {
+    if (mode === 'both') v.muted = false;
+    else if (mode === 'none') v.muted = true;
+    else v.muted = mode !== (i === 0 ? 'a' : 'b');
+  });
 }
 $('audio').onchange = audioMode;
 audioMode();
@@ -1884,7 +1890,11 @@ $('export').onclick = async () => {
   const split = Number($('layout').value) / 100;
   const fits = [framing(0), framing(1)];
   const videos = ordered();
-  const audioIndex = videos[mode === 'a' ? 0 : 1] === va ? 0 : 1;
+  const audioIndexes = mode === 'both'
+    ? [0, 1]
+    : mode === 'none'
+      ? []
+      : [videos[mode === 'a' ? 0 : 1] === va ? 0 : 1];
   const overlay = overlaySettings();
   const ctx = canvas.getContext('2d');
   let stream, rec, raf, timer, dest, failed = false;
@@ -1940,7 +1950,7 @@ $('export').onclick = async () => {
     status.textContent = 'Preparing export…';
     va.pause();
     vb.pause();
-    if (mode !== 'none') {
+    if (audioIndexes.length) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) throw Error('Audio capture unavailable; try muted export.');
       if (!audioCtx) {
@@ -1950,7 +1960,7 @@ $('export').onclick = async () => {
       }
       await audioCtx.resume();
       dest = audioCtx.createMediaStreamDestination();
-      audioNodes[audioIndex].connect(dest);
+      audioIndexes.forEach(i => audioNodes[i].connect(dest));
     }
     await Promise.all([seek(va), seek(vb)]);
     paint();
@@ -2044,7 +2054,9 @@ $('export').onclick = async () => {
     va.pause();
     vb.pause();
     if (dest && audioNodes) {
-      try { audioNodes[audioIndex].disconnect(dest); } catch (e) {}
+      audioIndexes.forEach(i => {
+        try { audioNodes[i].disconnect(dest); } catch (e) {}
+      });
     }
     if (stream) stream.getTracks().forEach(t => t.stop());
     controls.forEach((x, i) => x.disabled = old[i]);
