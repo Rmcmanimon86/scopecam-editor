@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.22</title>
+<title>ScopeCam Editor v0.23</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -48,10 +48,11 @@ button,select{touch-action:manipulation}
 .saved-actions button.danger{background:#5a3030;color:#f0d0d0}
 #savedPreview{max-width:360px;margin:16px auto;aspect-ratio:9/16;object-fit:contain}
 #savedPreview[hidden]{display:none}
+.file-info{margin:0 0 10px;font-size:13px;color:#c1c7ce}
 </style>
 </head>
 <body>
-<h1>ScopeCam Editor <small>v0.22</small></h1>
+<h1>ScopeCam Editor <small>v0.23</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -73,8 +74,11 @@ button,select{touch-action:manipulation}
 
 <section id="imports">
   <h2>Import recordings</h2>
+  <p>Large iPhone clips can take a while for the browser to finish importing before the preview appears. Files stay in this session even if the file picker clears.</p>
   <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
+  <p id="aInfo" class="file-info" role="status">No file selected.</p>
   <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
+  <p id="bInfo" class="file-info" role="status">No file selected.</p>
 </section>
 
 <section id="preview">
@@ -328,9 +332,88 @@ const errorNames = {
   4: 'Unsupported source or codec'
 };
 
+function formatBytes(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+
+function updateFileInfo(id) {
+  const s = states[id];
+  const info = $(id + 'Info');
+  if (!info) return;
+  if (!s?.file) {
+    info.textContent = 'No file selected.';
+    return;
+  }
+  const ready = Number.isFinite($('v' + id).duration);
+  info.textContent = `${s.file.name} · ${formatBytes(s.file.size)}` +
+    (ready ? ` · ${$('v' + id).duration.toFixed(1)} s loaded` : ' · loading preview…');
+}
+
+/** Keep a stable File copy so auto-sync reads do not depend on the live <input type=file> value. */
+function adoptImportedFile(picked) {
+  const type = picked.type || 'video/mp4';
+  try {
+    return new File([picked.slice(0, picked.size, type)], picked.name || 'video.mp4', {
+      type,
+      lastModified: picked.lastModified || Date.now()
+    });
+  } catch (e) {
+    // Older engines: Blob is enough for object URLs + arrayBuffer.
+    const blob = picked.slice(0, picked.size, type);
+    blob.name = picked.name || 'video.mp4';
+    return blob;
+  }
+}
+
+async function getCachedArrayBuffer(fileState, onStatus) {
+  if (fileState.buffer) return fileState.buffer.slice(0);
+  if (!fileState.bufferPromise) {
+    fileState.bufferPromise = (async () => {
+      if (onStatus) {
+        onStatus(`Reading “${fileState.file.name}” (${formatBytes(fileState.file.size)}) into memory…`);
+      }
+      const ab = await fileState.file.arrayBuffer();
+      fileState.buffer = ab;
+      return ab;
+    })().catch(err => {
+      fileState.bufferPromise = null;
+      throw err;
+    });
+  }
+  const ab = await fileState.bufferPromise;
+  return ab.slice(0);
+}
+
+async function ensurePreviewSource(id) {
+  const s = states[id];
+  const v = $('v' + id);
+  if (!s?.file) return false;
+  const broken = !v.src || v.error || v.networkState === 3 || (v.readyState === 0 && !v.src);
+  const missingDuration = !Number.isFinite(v.duration);
+  if (!broken && !missingDuration) return true;
+  v.pause();
+  if (s.url) URL.revokeObjectURL(s.url);
+  s.url = URL.createObjectURL(s.file);
+  v.src = s.url;
+  try {
+    await waitForMediaMetadata(v);
+    updateFileInfo(id);
+    return true;
+  } catch (e) {
+    updateFileInfo(id);
+    return false;
+  }
+}
+
 for (const id of ['a', 'b']) {
   const v = $('v' + id), d = $('d' + id);
-  const s = states[id] = { file: null, url: null, events: [], played: false };
+  const s = states[id] = {
+    file: null, url: null, events: [], played: false,
+    buffer: null, bufferPromise: null
+  };
 
   function render() {
     if (!s.file) return;
@@ -345,6 +428,7 @@ for (const id of ['a', 'b']) {
       `Error: ${v.error ? (errorNames[v.error.code] || v.error.code) + ' ' + (v.error.message || '') : 'none reported'}`,
       'Recent events: ' + s.events.slice(-40).join(', ')
     ].join('\n');
+    updateFileInfo(id);
   }
 
   function log(t) {
@@ -363,17 +447,21 @@ for (const id of ['a', 'b']) {
   });
   $(id).addEventListener('change', () => {
     const f = $(id).files[0];
+    // Some browsers clear the file input during heavy reads; keep the adopted copy.
     if (!f) return;
     v.pause();
     v.removeAttribute('src');
     v.load();
     if (s.url) URL.revokeObjectURL(s.url);
-    s.file = f;
+    s.file = adoptImportedFile(f);
+    s.buffer = null;
+    s.bufferPromise = null;
     s.events = [];
     s.played = false;
-    s.url = URL.createObjectURL(f);
+    s.url = URL.createObjectURL(s.file);
     v.src = s.url;
     v.load();
+    updateFileInfo(id);
     log('file selected');
     const url = s.url;
     setTimeout(() => {
@@ -383,6 +471,7 @@ for (const id of ['a', 'b']) {
   $('p' + id).onclick = async () => {
     if (!s.file) return;
     try {
+      await ensurePreviewSource(id);
       await v.play();
       log('play request accepted');
     } catch (e) {
@@ -393,7 +482,7 @@ for (const id of ['a', 'b']) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.22 diagnostic',
+    'ScopeCam Editor v0.23 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -423,7 +512,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.22-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.23-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -553,13 +642,6 @@ function formatSavedWhen(ts) {
   } catch (e) {
     return String(ts);
   }
-}
-
-function formatBytes(n) {
-  if (!n) return '0 B';
-  if (n < 1024) return n + ' B';
-  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-  return (n / 1048576).toFixed(1) + ' MB';
 }
 
 function clearSavedPreview() {
@@ -1095,6 +1177,8 @@ $('resetOffsets').onclick = () => applyOffsets(0, 0);
 
 for (const id of ['a', 'b']) {
   $(id).addEventListener('change', () => {
+    // Ignore empty change events some browsers fire when the picker is cleared.
+    if (!$(id).files[0]) return;
     va.pause();
     vb.pause();
     offsetA = offsetB = 0;
@@ -1296,13 +1380,13 @@ function makeMonoAudioBuffer(samples, sampleRate) {
   return buffer;
 }
 
-async function decodeAudioDataFromFile(file) {
+async function decodeAudioDataFromFile(file, preloadedBuffer) {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) throw new Error('Web Audio is not available in this browser.');
   const ctx = new AC();
   try {
     await ctx.resume().catch(() => {});
-    const ab = await file.arrayBuffer();
+    const ab = preloadedBuffer || await file.arrayBuffer();
     return await ctx.decodeAudioData(ab.slice(0));
   } finally {
     await ctx.close().catch(() => {});
@@ -1382,10 +1466,9 @@ function trackLooksLikeAac(track) {
 }
 
 /** Demux AAC from MP4/MOV (works for iPhone HEVC+.mov where playback decode often fails). */
-async function extractAacAdtsFromContainer(file, maxSeconds) {
+async function extractAacAdtsFromContainer(file, maxSeconds, preloadedBuffer) {
   const MP4Box = await loadMp4Box();
-  const ab = await file.arrayBuffer();
-  const buffer = ab.slice(0);
+  const buffer = (preloadedBuffer || await file.arrayBuffer()).slice(0);
   buffer.fileStart = 0;
 
   return new Promise((resolve, reject) => {
@@ -1481,9 +1564,9 @@ async function extractAacAdtsFromContainer(file, maxSeconds) {
   });
 }
 
-async function decodeAudioViaContainerDemux(file, maxSeconds, onStatus) {
+async function decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer) {
   if (onStatus) onStatus(`Demuxing audio track from “${file.name}” (iPhone/MOV-friendly)…`);
-  const { adts, frameCount } = await extractAacAdtsFromContainer(file, maxSeconds);
+  const { adts, frameCount } = await extractAacAdtsFromContainer(file, maxSeconds, preloadedBuffer);
   if (onStatus) onStatus(`Decoding ${frameCount} demuxed AAC frames from “${file.name}”…`);
   try {
     return await decodeAudioDataFromArrayBuffer(adts, 'audio/aac');
@@ -1728,29 +1811,51 @@ async function decodeAudioViaElement(file, maxSeconds) {
   }
 }
 
-async function decodeFileAudio(file, maxSeconds = 60, onStatus) {
+async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
+  const file = fileState.file || fileState;
   const errors = [];
-  try {
-    return await decodeAudioDataFromFile(file);
-  } catch (directErr) {
-    errors.push('direct: ' + (directErr && directErr.message ? directErr.message : directErr));
-    if (onStatus) {
-      onStatus(
-        `Browser could not decode “${file.name}” directly (${directErr && directErr.message ? directErr.message : directErr}). Trying container demux…`
-      );
+  const preferDemux = likelyContainerNeedsDemux(file) || (file.size || 0) > 12 * 1048576;
+  let preloadedBuffer = null;
+
+  // One shared read for demux / optional direct decode — avoids loading huge iPhone files twice
+  // and keeps preview blob URLs independent of the live file input.
+  if (fileState.file) {
+    try {
+      preloadedBuffer = await getCachedArrayBuffer(fileState, onStatus);
+    } catch (readErr) {
+      errors.push('read: ' + (readErr && readErr.message ? readErr.message : readErr));
     }
   }
 
-  if (likelyContainerNeedsDemux(file)) {
+  if (preferDemux) {
     try {
-      return await decodeAudioViaContainerDemux(file, maxSeconds, onStatus);
+      return await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
     } catch (demuxErr) {
       errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
       if (onStatus) {
         onStatus(
-          `Demux failed for “${file.name}”. Trying playback extract (can take up to ~${Math.ceil(maxSeconds)}s)…`
+          `Demux failed for “${file.name}”. Trying other audio extract methods…`
         );
       }
+    }
+  }
+
+  // Direct decodeAudioData on full video containers is slow and usually fails for .mov —
+  // only try it for smaller / non-container files, or as a secondary attempt.
+  if (!preferDemux || (file.size || 0) <= 40 * 1048576) {
+    try {
+      if (onStatus && preferDemux) onStatus(`Trying direct audio decode for “${file.name}”…`);
+      return await decodeAudioDataFromFile(file, preloadedBuffer);
+    } catch (directErr) {
+      errors.push('direct: ' + (directErr && directErr.message ? directErr.message : directErr));
+    }
+  }
+
+  if (!preferDemux) {
+    try {
+      return await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
+    } catch (demuxErr) {
+      errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
     }
   }
 
@@ -1766,9 +1871,9 @@ async function decodeFileAudio(file, maxSeconds = 60, onStatus) {
   }
 }
 
-async function findAudioOffsets(fileA, fileB, windowSeconds, onStatus) {
-  const bufA = await decodeFileAudio(fileA, windowSeconds + 2, onStatus);
-  const bufB = await decodeFileAudio(fileB, windowSeconds + 2, onStatus);
+async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
+  const bufA = await decodeFileAudio(stateA, windowSeconds + 2, onStatus);
+  const bufB = await decodeFileAudio(stateB, windowSeconds + 2, onStatus);
   const targetRate = 4000;
   const rawA = downsample(monoFromBuffer(bufA), bufA.sampleRate, targetRate);
   const rawB = downsample(monoFromBuffer(bufB), bufB.sampleRate, targetRate);
@@ -1830,6 +1935,8 @@ $('autoSync').onclick = async () => {
     status.textContent = 'Choose both videos first.';
     return;
   }
+  // Re-attach previews if a previous heavy read unloaded them.
+  await Promise.all([ensurePreviewSource('a'), ensurePreviewSource('b')]);
   if (!Number.isFinite(va.duration) || !Number.isFinite(vb.duration)) {
     status.textContent = 'Wait until both videos finish loading metadata.';
     return;
@@ -1837,16 +1944,18 @@ $('autoSync').onclick = async () => {
   const windowSeconds = Math.max(5, Math.min(180, Number($('autoSyncWindow').value) || 60));
   const btn = $('autoSync');
   btn.disabled = true;
-  status.textContent = 'Analyzing audio (this may take a moment for large files)…';
+  status.textContent = 'Analyzing audio (large iPhone clips may take a bit to read once)…';
   try {
     // Yield so the status text paints before heavy work
     await new Promise(r => setTimeout(r, 30));
     const result = await findAudioOffsets(
-      states.a.file,
-      states.b.file,
+      states.a,
+      states.b,
       windowSeconds,
       msg => { status.textContent = msg; }
     );
+    // Heavy ArrayBuffer work can unload media elements on mobile — restore before seeking.
+    await Promise.all([ensurePreviewSource('a'), ensurePreviewSource('b')]);
     applyOffsets(Number(result.offsetA.toFixed(3)), Number(result.offsetB.toFixed(3)));
     const lagMsg = result.offsetA >= result.offsetB
       ? `trimmed ${result.offsetA.toFixed(3)} s from Video A`
@@ -1855,7 +1964,10 @@ $('autoSync').onclick = async () => {
       ? ` (includes ${result.silenceTrim.toFixed(2)} s shared leading quiet)`
       : '';
     status.textContent = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. Review playback, then fine-tune manually if needed.`;
+    updateFileInfo('a');
+    updateFileInfo('b');
   } catch (e) {
+    await Promise.all([ensurePreviewSource('a'), ensurePreviewSource('b')]).catch(() => {});
     status.textContent = 'Auto-sync failed: ' + (e.message || e);
   } finally {
     btn.disabled = false;
