@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.20</title>
+<title>ScopeCam Editor v0.21</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -33,19 +33,30 @@ button,select{touch-action:manipulation}
 #overlayControls input[type=text]{width:100%;background:#14171b;color:#eee;border:1px solid #555;padding:8px;border-radius:6px}
 #overlayControls fieldset{border:1px solid #555;border-radius:8px;margin:10px 0}
 #autoSyncStatus{min-height:1.4em}
-.view-tabs{display:flex;gap:8px;margin:12px 0 4px}
-.view-tabs button{flex:1;background:#2a3138;color:#c1c7ce}
+.view-tabs{display:flex;gap:8px;margin:12px 0 4px;flex-wrap:wrap}
+.view-tabs button{flex:1;min-width:5.5rem;background:#2a3138;color:#c1c7ce}
 .view-tabs button[aria-selected="true"]{background:#a7c5b0;color:#14221a}
 .view-panel[hidden]{display:none !important}
 #mediaPool{position:absolute;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none}
+#savedList{display:flex;flex-direction:column;gap:12px;margin-top:12px}
+.saved-item{border-top:1px solid #3a424c;padding-top:12px}
+.saved-item:first-child{border-top:0;padding-top:0}
+.saved-item h3{margin:0 0 4px;font-size:17px;font-weight:600;color:#eee}
+.saved-meta{margin:0 0 8px;font-size:13px;color:#c1c7ce}
+.saved-actions{display:flex;flex-wrap:wrap;gap:8px}
+.saved-actions button{margin:0;padding:10px 12px}
+.saved-actions button.danger{background:#5a3030;color:#f0d0d0}
+#savedPreview{max-width:360px;margin:16px auto;aspect-ratio:9/16;object-fit:contain}
+#savedPreview[hidden]{display:none}
 </style>
 </head>
 <body>
-<h1>ScopeCam Editor <small>v0.20</small></h1>
+<h1>ScopeCam Editor <small>v0.21</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
   <button type="button" role="tab" id="tabEditor" aria-controls="viewEditor" aria-selected="true">Editor</button>
+  <button type="button" role="tab" id="tabSaved" aria-controls="viewSaved" aria-selected="false">Saved</button>
   <button type="button" role="tab" id="tabDiagnostics" aria-controls="viewDiagnostics" aria-selected="false">Diagnostics</button>
 </nav>
 
@@ -267,7 +278,18 @@ button,select{touch-action:manipulation}
   <button id="cancelExport" disabled>Cancel</button>
   <progress id="exportProgress" max="1" value="0" style="width:100%"></progress>
   <p id="exportStatus" role="status"></p>
-  <a id="downloadExport" hidden style="color:#a7c5b0">Save exported video</a>
+  <a id="downloadExport" hidden style="color:#a7c5b0">Download file</a>
+  <button id="saveToLibrary" type="button" hidden>Save to library</button>
+</section>
+</div>
+
+<div id="viewSaved" class="view-panel" role="tabpanel" aria-labelledby="tabSaved" hidden>
+<section>
+  <h2>Saved exports</h2>
+  <p>Videos you export can be kept in this browser’s ScopeCam library. They stay on this device only and are not uploaded. Open one to preview, download a copy, rename, or delete it.</p>
+  <p id="savedStatus" role="status"></p>
+  <video id="savedPreview" controls playsinline webkit-playsinline hidden></video>
+  <div id="savedList"></div>
 </section>
 </div>
 
@@ -370,7 +392,7 @@ for (const id of ['a', 'b']) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.20 diagnostic',
+    'ScopeCam Editor v0.21 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -400,25 +422,308 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.20-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.21-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
 
+/* ---------- Saved exports library (IndexedDB, this browser only) ---------- */
+const LIBRARY_DB = 'scopecam-library';
+const LIBRARY_STORE = 'exports';
+let libraryDbPromise = null;
+let lastExportBlob = null;
+let lastExportMeta = null;
+let savedPreviewUrl = null;
+
+function openLibraryDb() {
+  if (libraryDbPromise) return libraryDbPromise;
+  libraryDbPromise = new Promise((resolve, reject) => {
+    if (!window.indexedDB) {
+      reject(new Error('This browser does not support IndexedDB storage.'));
+      return;
+    }
+    const req = indexedDB.open(LIBRARY_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(LIBRARY_STORE)) {
+        const store = db.createObjectStore(LIBRARY_STORE, { keyPath: 'id' });
+        store.createIndex('createdAt', 'createdAt');
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Could not open saved-video library.'));
+  });
+  libraryDbPromise.catch(() => { libraryDbPromise = null; });
+  return libraryDbPromise;
+}
+
+function libraryRequest(fn) {
+  return openLibraryDb().then(db => new Promise((resolve, reject) => {
+    let req;
+    try {
+      req = fn(db);
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Library request failed.'));
+  }));
+}
+
+function listSavedExports() {
+  return openLibraryDb().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction(LIBRARY_STORE, 'readonly');
+    const store = tx.objectStore(LIBRARY_STORE);
+    const req = store.index('createdAt').getAll();
+    req.onsuccess = () => {
+      const rows = req.result || [];
+      rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      resolve(rows);
+    };
+    req.onerror = () => reject(req.error || new Error('Could not list saved exports.'));
+  }));
+}
+
+function getSavedExport(id) {
+  return libraryRequest(db => db.transaction(LIBRARY_STORE, 'readonly').objectStore(LIBRARY_STORE).get(id));
+}
+
+function deleteSavedExport(id) {
+  return libraryRequest(db => db.transaction(LIBRARY_STORE, 'readwrite').objectStore(LIBRARY_STORE).delete(id));
+}
+
+function renameSavedExport(id, name) {
+  return openLibraryDb().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction(LIBRARY_STORE, 'readwrite');
+    const store = tx.objectStore(LIBRARY_STORE);
+    const getReq = store.get(id);
+    getReq.onsuccess = () => {
+      const row = getReq.result;
+      if (!row) {
+        reject(new Error('Saved video not found.'));
+        return;
+      }
+      row.name = name;
+      const putReq = store.put(row);
+      putReq.onsuccess = () => resolve(row);
+      putReq.onerror = () => reject(putReq.error || new Error('Rename failed.'));
+    };
+    getReq.onerror = () => reject(getReq.error || new Error('Could not load saved video.'));
+  }));
+}
+
+function extensionForMime(mime) {
+  if ((mime || '').includes('mp4')) return 'mp4';
+  if ((mime || '').includes('webm')) return 'webm';
+  return 'video';
+}
+
+function defaultExportName(mime) {
+  const title = ($('ov_title_text')?.value || '').trim();
+  const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const base = title || 'ScopeCam export';
+  return `${base} (${stamp}).${extensionForMime(mime)}`;
+}
+
+async function saveExportToLibrary(blob, meta = {}) {
+  const id = (crypto.randomUUID && crypto.randomUUID()) ||
+    ('exp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8));
+  const record = {
+    id,
+    name: meta.name || defaultExportName(blob.type),
+    createdAt: Date.now(),
+    mimeType: blob.type || meta.mimeType || 'video/webm',
+    size: blob.size,
+    width: meta.width || null,
+    height: meta.height || null,
+    blob
+  };
+  await libraryRequest(db => db.transaction(LIBRARY_STORE, 'readwrite').objectStore(LIBRARY_STORE).put(record));
+  return record;
+}
+
+function formatSavedWhen(ts) {
+  try {
+    return new Date(ts).toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric',
+      hour: 'numeric', minute: '2-digit'
+    });
+  } catch (e) {
+    return String(ts);
+  }
+}
+
+function formatBytes(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+
+function clearSavedPreview() {
+  const video = $('savedPreview');
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  video.hidden = true;
+  if (savedPreviewUrl) {
+    URL.revokeObjectURL(savedPreviewUrl);
+    savedPreviewUrl = null;
+  }
+}
+
+async function playSavedExport(id) {
+  const row = await getSavedExport(id);
+  if (!row || !row.blob) throw new Error('Saved video not found.');
+  clearSavedPreview();
+  savedPreviewUrl = URL.createObjectURL(row.blob);
+  const video = $('savedPreview');
+  video.src = savedPreviewUrl;
+  video.hidden = false;
+  $('savedStatus').textContent = 'Playing: ' + row.name;
+  try {
+    await video.play();
+  } catch (e) {
+    // Autoplay may be blocked; controls remain available.
+  }
+}
+
+async function downloadSavedExport(id) {
+  const row = await getSavedExport(id);
+  if (!row || !row.blob) throw new Error('Saved video not found.');
+  const url = URL.createObjectURL(row.blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = row.name || ('ScopeCam-export.' + extensionForMime(row.mimeType));
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+async function refreshSavedList() {
+  const list = $('savedList');
+  const status = $('savedStatus');
+  try {
+    const rows = await listSavedExports();
+    list.textContent = '';
+    if (!rows.length) {
+      status.textContent = 'No saved exports yet. Export a video from the Editor tab to add one.';
+      clearSavedPreview();
+      return;
+    }
+    if (!status.textContent.startsWith('Playing:')) {
+      status.textContent = rows.length + ' saved export' + (rows.length === 1 ? '' : 's') + ' in this browser.';
+    }
+    for (const row of rows) {
+      const item = document.createElement('article');
+      item.className = 'saved-item';
+      item.dataset.id = row.id;
+      const title = document.createElement('h3');
+      title.textContent = row.name || 'Untitled export';
+      const meta = document.createElement('p');
+      meta.className = 'saved-meta';
+      const res = row.width && row.height ? ` · ${row.width}×${row.height}` : '';
+      meta.textContent = `${formatSavedWhen(row.createdAt)} · ${formatBytes(row.size)}${res}`;
+      const actions = document.createElement('div');
+      actions.className = 'saved-actions';
+      const mkBtn = (label, cls) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        if (cls) b.className = cls;
+        return b;
+      };
+      const playBtn = mkBtn('Play');
+      const dlBtn = mkBtn('Download');
+      const renameBtn = mkBtn('Rename');
+      const delBtn = mkBtn('Delete', 'danger');
+      playBtn.onclick = async () => {
+        try { await playSavedExport(row.id); }
+        catch (e) { status.textContent = 'Play failed: ' + (e.message || e); }
+      };
+      dlBtn.onclick = async () => {
+        try {
+          await downloadSavedExport(row.id);
+          status.textContent = 'Download started for “' + row.name + '”.';
+        } catch (e) { status.textContent = 'Download failed: ' + (e.message || e); }
+      };
+      renameBtn.onclick = async () => {
+        const next = prompt('Rename saved export', row.name || '');
+        if (next == null) return;
+        const name = next.trim();
+        if (!name) return;
+        try {
+          await renameSavedExport(row.id, name);
+          await refreshSavedList();
+          status.textContent = 'Renamed to “' + name + '”.';
+        } catch (e) { status.textContent = 'Rename failed: ' + (e.message || e); }
+      };
+      delBtn.onclick = async () => {
+        if (!confirm('Delete “' + (row.name || 'this export') + '” from the library?')) return;
+        try {
+          await deleteSavedExport(row.id);
+          if (savedPreviewUrl) clearSavedPreview();
+          await refreshSavedList();
+          status.textContent = 'Deleted “' + (row.name || 'export') + '”.';
+        } catch (e) { status.textContent = 'Delete failed: ' + (e.message || e); }
+      };
+      actions.append(playBtn, dlBtn, renameBtn, delBtn);
+      item.append(title, meta, actions);
+      list.append(item);
+    }
+  } catch (e) {
+    list.textContent = '';
+    status.textContent = 'Could not open saved library: ' + (e.message || e);
+  }
+}
+
+async function handleSaveToLibrary() {
+  const status = $('exportStatus');
+  const btn = $('saveToLibrary');
+  if (!lastExportBlob) {
+    status.textContent = 'Export a video first, then save it to the library.';
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const record = await saveExportToLibrary(lastExportBlob, lastExportMeta || {});
+    status.textContent = 'Saved to library: “' + record.name + '”. Open the Saved tab to play or download it.';
+    btn.hidden = true;
+    await refreshSavedList();
+  } catch (e) {
+    const msg = e && e.name === 'QuotaExceededError'
+      ? 'Not enough browser storage for this video. Download the file, or delete older Saved exports.'
+      : ('Save to library failed: ' + (e.message || e));
+    status.textContent = msg;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('saveToLibrary').onclick = () => { handleSaveToLibrary(); };
+
 function setAppView(view) {
   const editor = view === 'editor';
+  const saved = view === 'saved';
+  const diagnostics = view === 'diagnostics';
   $('viewEditor').hidden = !editor;
-  $('viewDiagnostics').hidden = editor;
+  $('viewSaved').hidden = !saved;
+  $('viewDiagnostics').hidden = !diagnostics;
   $('tabEditor').setAttribute('aria-selected', editor ? 'true' : 'false');
-  $('tabDiagnostics').setAttribute('aria-selected', editor ? 'false' : 'true');
+  $('tabSaved').setAttribute('aria-selected', saved ? 'true' : 'false');
+  $('tabDiagnostics').setAttribute('aria-selected', diagnostics ? 'true' : 'false');
   if (!editor && document.body.classList.contains('expanded')) {
     document.body.classList.remove('expanded');
     $('fullPreview').textContent = 'Expand preview';
   }
   if (editor) layout();
+  if (saved) refreshSavedList();
+  if (!saved) clearSavedPreview();
 }
 $('tabEditor').onclick = () => setAppView('editor');
+$('tabSaved').onclick = () => setAppView('saved');
 $('tabDiagnostics').onclick = () => setAppView('diagnostics');
+refreshSavedList().catch(() => {});
 
 const stage = $('stage');
 const va = $('va'), vb = $('vb');
@@ -1560,6 +1865,9 @@ $('cancelExport').onclick = () => {
 $('export').onclick = async () => {
   if (exporting) return;
   const status = $('exportStatus'), progress = $('exportProgress'), link = $('downloadExport');
+  $('saveToLibrary').hidden = true;
+  lastExportBlob = null;
+  lastExportMeta = null;
   if (!duration()) {
     status.textContent = 'Choose both videos first.';
     return;
@@ -1703,7 +2011,30 @@ $('export').onclick = async () => {
     link.download = 'ScopeCam-export.' + (type.includes('mp4') ? 'mp4' : 'webm');
     link.hidden = false;
     progress.value = 1;
-    status.textContent = 'Export ready: ' + type + ' | ' + (blob.size / 1048576).toFixed(1) + ' MB';
+    lastExportBlob = blob;
+    lastExportMeta = {
+      mimeType: type,
+      width: canvas.width,
+      height: canvas.height,
+      name: defaultExportName(type)
+    };
+    const saveBtn = $('saveToLibrary');
+    saveBtn.hidden = false;
+    status.textContent = 'Export ready: ' + type + ' | ' + (blob.size / 1048576).toFixed(1) + ' MB. Saving to library…';
+    try {
+      const record = await saveExportToLibrary(blob, lastExportMeta);
+      saveBtn.hidden = true;
+      status.textContent = 'Export ready and saved to library: “' + record.name + '” (' +
+        (blob.size / 1048576).toFixed(1) + ' MB). Open the Saved tab or use Download file.';
+      refreshSavedList().catch(() => {});
+    } catch (saveErr) {
+      saveBtn.hidden = false;
+      const quota = saveErr && saveErr.name === 'QuotaExceededError';
+      status.textContent = 'Export ready (' + (blob.size / 1048576).toFixed(1) + ' MB), but library save failed. ' +
+        (quota
+          ? 'Browser storage is full — download the file or free space in Saved, then tap Save to library.'
+          : ((saveErr.message || saveErr) + ' You can still download the file or tap Save to library.'));
+    }
   } catch (e) {
     status.textContent = 'Export failed: ' + e.message;
   } finally {
