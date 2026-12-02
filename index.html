@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.33</title>
+<title>ScopeCam Editor v0.34</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.33-LIVE · LOW-MEMORY AUTO-SYNC</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.34-LIVE · BOTH-AUDIO MIX</div>
 
-<h1>ScopeCam Editor <small>v0.33</small></h1>
+<h1>ScopeCam Editor <small>v0.34</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -95,7 +95,7 @@ button,select{touch-action:manipulation}
         <option value="none">Both muted</option>
         <option value="a">Top only</option>
         <option value="b">Bottom only</option>
-        <option value="both">Neither muted</option>
+        <option value="both">Both (mixed)</option>
       </select>
     </label>
     <label>Shared timeline <input id="timeline" type="range" min="0" max="0" step="0.01" value="0" disabled style="width:100%"></label>
@@ -865,7 +865,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.33 diagnostic',
+    'ScopeCam Editor v0.34 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -902,7 +902,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.33-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.34-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1444,15 +1444,80 @@ for (const e of ['timeupdate', 'seeked', 'loadeddata']) va.addEventListener(e, r
 queueMicrotask(refreshOverlay);
 
 const transport = $('transport');
+
+/* iPhone Safari only plays audio from one <video> at a time when both are unmuted.
+   Mix through Web Audio so “Both” actually includes top + bottom in preview and export. */
+let audioCtx = null, audioSources = null, audioGains = null, audioMaster = null;
+
+function ensureAudioGraph() {
+  if (audioCtx) return audioCtx;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  audioCtx = new AC();
+  audioSources = [
+    audioCtx.createMediaElementSource(va),
+    audioCtx.createMediaElementSource(vb)
+  ];
+  audioGains = audioSources.map(src => {
+    const g = audioCtx.createGain();
+    src.connect(g);
+    return g;
+  });
+  audioMaster = audioCtx.createGain();
+  audioMaster.gain.value = 1;
+  audioGains.forEach(g => g.connect(audioMaster));
+  audioMaster.connect(audioCtx.destination);
+  return audioCtx;
+}
+
+function gainForVideo(v) {
+  return v === va ? audioGains[0] : audioGains[1];
+}
+
+function applyAudioGains() {
+  if (!audioGains) return;
+  const mode = $('audio').value;
+  const top = ordered()[0];
+  const bottom = ordered()[1];
+  let gTop = 0, gBottom = 0;
+  if (mode === 'both') {
+    gTop = 1;
+    gBottom = 1;
+  } else if (mode === 'a') {
+    gTop = 1;
+  } else if (mode === 'b') {
+    gBottom = 1;
+  }
+  gainForVideo(top).gain.value = gTop;
+  gainForVideo(bottom).gain.value = gBottom;
+  // MediaElementSource captures element audio; keep elements unmuted + full volume
+  // so both feeds reach the mixer. Direct element output is redirected into the graph.
+  va.muted = false;
+  vb.muted = false;
+  va.volume = 1;
+  vb.volume = 1;
+}
+
 function audioMode() {
   const mode = $('audio').value;
-  ordered().forEach((v, i) => {
-    if (mode === 'both') v.muted = false;
-    else if (mode === 'none') v.muted = true;
-    else v.muted = mode !== (i === 0 ? 'a' : 'b');
-  });
+  // Before the Web Audio graph exists, fall back to element mute (still one-at-a-time on iOS).
+  if (!audioCtx) {
+    ordered().forEach((v, i) => {
+      if (mode === 'both') v.muted = false;
+      else if (mode === 'none') v.muted = true;
+      else v.muted = mode !== (i === 0 ? 'a' : 'b');
+    });
+    return;
+  }
+  applyAudioGains();
+  audioCtx.resume().catch(() => {});
 }
-$('audio').onchange = audioMode;
+
+$('audio').onchange = () => {
+  // Select change is a user gesture — safe to create the mixer graph.
+  ensureAudioGraph();
+  audioMode();
+};
 audioMode();
 
 function playbackStatus() {
@@ -1472,7 +1537,9 @@ $('masterPlay').onclick = async () => {
   if (!duration()) return;
   const t = projectTime(va) >= duration() - 0.05 ? 0 : Math.min(projectTime(va), duration());
   seekProject(t);
+  ensureAudioGraph();
   audioMode();
+  if (audioCtx) await audioCtx.resume().catch(() => {});
   const results = await Promise.allSettled([va.play(), vb.play()]);
   playbackStatus();
   if (results.some(r => r.status === 'rejected')) {
@@ -2467,7 +2534,7 @@ $('autoSync').onclick = async () => {
 };
 
 /* ---------- Export ---------- */
-let exporting = false, cancelExport = false, exportUrl = null, audioCtx = null, audioNodes = null;
+let exporting = false, cancelExport = false, exportUrl = null;
 $('cancelExport').onclick = () => {
   cancelExport = true;
 };
@@ -2555,16 +2622,12 @@ $('export').onclick = async () => {
     va.pause();
     vb.pause();
     if (audioIndexes.length) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) throw Error('Audio capture unavailable; try muted export.');
-      if (!audioCtx) {
-        audioCtx = new AC();
-        audioNodes = [audioCtx.createMediaElementSource(va), audioCtx.createMediaElementSource(vb)];
-        audioNodes.forEach(n => n.connect(audioCtx.destination));
-      }
+      if (!ensureAudioGraph()) throw Error('Audio capture unavailable; try muted export.');
       await audioCtx.resume();
+      // Route the already-mixed master into the recorder (both clips when mode=both).
+      applyAudioGains();
       dest = audioCtx.createMediaStreamDestination();
-      audioIndexes.forEach(i => audioNodes[i].connect(dest));
+      audioMaster.connect(dest);
     }
     await Promise.all([seek(va), seek(vb)]);
     paint();
@@ -2585,6 +2648,7 @@ $('export').onclick = async () => {
     });
     finished.catch(() => {});
     audioMode();
+    if (audioCtx) await audioCtx.resume().catch(() => {});
     rec.start(1000);
     await Promise.all([va.play(), vb.play()]);
     const total = rangeEnd - rangeStart;
@@ -2657,10 +2721,8 @@ $('export').onclick = async () => {
     if (rec && rec.state !== 'inactive') rec.stop();
     va.pause();
     vb.pause();
-    if (dest && audioNodes) {
-      audioIndexes.forEach(i => {
-        try { audioNodes[i].disconnect(dest); } catch (e) {}
-      });
+    if (dest && audioMaster) {
+      try { audioMaster.disconnect(dest); } catch (e) {}
     }
     if (stream) stream.getTracks().forEach(t => t.stop());
     controls.forEach((x, i) => x.disabled = old[i]);
