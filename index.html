@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.29</title>
+<title>ScopeCam Editor v0.30</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,7 +52,7 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<h1>ScopeCam Editor <small>v0.29</small></h1>
+<h1>ScopeCam Editor <small>v0.30</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -525,6 +525,11 @@ async function loadImportFromPicker(id, picked) {
     s.videoHeight = 0;
     s.events = [];
     s.played = false;
+    // Real new import for this slot — reset shared sync points once.
+    offsetA = offsetB = 0;
+    $('offsetA').value = 0;
+    $('offsetB').value = 0;
+    $('offsetStatus').textContent = 'Start points reset.';
     updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… 0%`);
 
     const ab = await readBlobAsArrayBuffer(picked, pct => {
@@ -661,22 +666,50 @@ for (const id of ['a', 'b']) {
   };
 }
 
+let lastAutoSyncResult = '';
+
+function clipDiag(id) {
+  const s = states[id] || {};
+  const v = $('v' + id);
+  return [
+    `id=${id}`,
+    `file=${s.file ? (s.file.name + ' / ' + s.file.size + 'b / ' + (s.file.type || 'unknown')) : 'null'}`,
+    `buffer=${s.buffer ? s.buffer.byteLength + 'b' : 'null'}`,
+    `url=${s.url ? 'set' : 'null'}`,
+    `importing=${!!s.importing}`,
+    `cachedDuration=${Number.isFinite(s.duration) ? s.duration : 'na'}`,
+    `video.duration=${v && Number.isFinite(v.duration) ? v.duration : 'na'}`,
+    `video.readyState=${v ? v.readyState : 'na'}`,
+    `video.networkState=${v ? v.networkState : 'na'}`,
+    `video.currentSrc=${v && v.currentSrc ? 'set' : 'empty'}`,
+    `video.error=${v && v.error ? ((errorNames[v.error.code] || v.error.code) + ' ' + (v.error.message || '')) : 'none'}`,
+    `previewHealthy=${previewHealthy(v)}`,
+    `aInfo=${$('aInfo') && id === 'a' ? $('aInfo').textContent : ''}${id === 'b' ? ($('bInfo') ? $('bInfo').textContent : '') : ''}`
+  ].join('\n');
+}
+
 function report() {
   return [
-    'ScopeCam Editor v0.29 diagnostic',
+    'ScopeCam Editor v0.30 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
     'Framing: ' + JSON.stringify([framing(0), framing(1)]),
     'Clip starts: ' + offsetA + ' / ' + offsetB,
     'Trim range: ' + trimRange().join(' – '),
+    'Shared duration(): ' + duration(),
     'Overlay enabled: ' + $('ovOn').checked,
-    'Auto-sync: ' + $('autoSyncStatus').textContent,
+    'Auto-sync status UI: ' + $('autoSyncStatus').textContent,
+    'Auto-sync last result: ' + (lastAutoSyncResult || '(none)'),
     'Export: ' + $('exportStatus').textContent,
     'Transport: ' + $('transport').textContent,
-    'Video A',
+    'Video A state',
+    clipDiag('a'),
+    'Video B state',
+    clipDiag('b'),
+    'Video A diagnostics panel',
     $('da').textContent,
-    'Video B',
+    'Video B diagnostics panel',
     $('db').textContent
   ].join('\n\n');
 }
@@ -693,7 +726,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.29-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.30-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1364,25 +1397,8 @@ function applyOffsets(a, b) {
 $('applyOffsets').onclick = () => applyOffsets(Number($('offsetA').value), Number($('offsetB').value));
 $('resetOffsets').onclick = () => applyOffsets(0, 0);
 
-for (const id of ['a', 'b']) {
-  $(id).addEventListener('change', () => {
-    if (isFileChangeIgnored(id)) return;
-    // Ignore empty change events some browsers fire when the picker is cleared.
-    if (!$(id).files[0]) return;
-    const s = states[id];
-    const f = $(id).files[0];
-    // Same-file reflect echo — do not reset sync state.
-    if (s?.file && s.buffer && (f === s.file || (s.file.name === f.name && s.file.size === f.size))) return;
-    va.pause();
-    vb.pause();
-    offsetA = offsetB = 0;
-    $('offsetA').value = $('offsetB').value = 0;
-    $('offsetStatus').textContent = 'Start points reset.';
-    $('autoSyncStatus').textContent = '';
-    updateTrim(true);
-    estimate();
-  });
-}
+// Offset reset happens inside loadImportFromPicker for real new imports only.
+// Do not clear auto-sync status on spurious iOS file-input change echoes.
 
 function refreshTimeline() {
   const d = duration();
@@ -2220,6 +2236,7 @@ $('autoSync').onclick = async () => {
     const silenceMsg = result.silenceTrim > 0.15
       ? ` (includes ${result.silenceTrim.toFixed(2)} s shared leading quiet)`
       : '';
+    lastAutoSyncResult = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. healthyA=${previewHealthy(va)} healthyB=${previewHealthy(vb)}`;
     status.textContent = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. Review playback, then fine-tune manually if needed.`;
     updateFileInfo('a');
     updateFileInfo('b');
@@ -2229,7 +2246,8 @@ $('autoSync').onclick = async () => {
       if (!previewHealthy(va) && states.a.file) await forceRemountPreview('a');
       if (!previewHealthy(vb) && states.b.file) await forceRemountPreview('b');
     } catch (remountErr) {}
-    status.textContent = 'Auto-sync failed: ' + (e.message || e);
+    lastAutoSyncResult = 'Auto-sync failed: ' + (e.message || e);
+    status.textContent = lastAutoSyncResult;
     updateFileInfo('a');
     updateFileInfo('b');
   } finally {

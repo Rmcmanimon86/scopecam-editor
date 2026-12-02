@@ -8,7 +8,7 @@ Browser-based dual-camera editor for aligning two recordings of the same event i
 - **Audio auto-sync** via envelope cross-correlation
   - Each import is FileReader-copied once into memory; previews use that durable copy (not a picker `slice()`)
   - Choosing the second clip repairs the first preview if the browser emptied it
-  - Auto-sync analyzes only the cached buffers; never rewrites the file inputs; does not tear down players after sync (v0.29 — remounts only if a preview is actually blank)
+  - Auto-sync analyzes only the cached buffers; never rewrites the file inputs; does not tear down players after sync (v0.29+); richer diagnostics in v0.30
   - **MP4/MOV AAC demux first** for large/iPhone containers (avoids a slow full-file decode that usually fails)
 - Shared timeline, framing, overlays
 - Elapsed overlay time as `SS:th` (seconds : tenths+hundredths)
