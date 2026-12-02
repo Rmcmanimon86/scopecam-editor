@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.36</title>
+<title>ScopeCam Editor v0.37</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.36-LIVE · TOP VIDEO PLAY FIX</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.37-LIVE · AUTOSYNC NO IDB PARK</div>
 
-<h1>ScopeCam Editor <small>v0.36</small></h1>
+<h1>ScopeCam Editor <small>v0.37</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -726,7 +726,15 @@ async function getWorkingArrayBuffer(fileState, onStatus) {
   }
   if (onStatus) onStatus('Reading “' + (fileState.file.name || 'video') + '” for audio analysis…');
   // Blob.arrayBuffer() allocates one working copy; we do this for only one clip at a time.
-  return await fileState.file.arrayBuffer();
+  try {
+    return await fileState.file.arrayBuffer();
+  } catch (e) {
+    const msg = (e && e.message) ? e.message : String(e);
+    throw new Error(
+      'Could not read “' + (fileState.file.name || 'video') + '” (' + msg + '). ' +
+      'Re-import the clip and try Auto-sync again with fewer Safari tabs open.'
+    );
+  }
 }
 
 async function getCachedArrayBuffer(fileState, onStatus) {
@@ -867,7 +875,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.36 diagnostic',
+    'ScopeCam Editor v0.37 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -907,7 +915,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.36-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.37-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2466,26 +2474,15 @@ async function envelopeFromClip(fileState, windowSeconds, onStatus, label) {
 }
 
 async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
-  // iPhone-safe path: park the other ~300MB clip in IDB while analyzing one.
-  if (onStatus) onStatus('Saving Video B aside, then analyzing Video A…');
-  await parkClipInIdb('b');
-  await yieldToBrowser(100);
+  // Do not park clips into IndexedDB here. Safari often returns
+  // NotFoundError: "The object can not be found here" for large Blob restores.
+  // Decoders are already detached by Auto-sync; analyze one clip at a time in place.
+  if (onStatus) onStatus('Analyzing Video A audio…');
+  await yieldToBrowser(80);
   const packA = await envelopeFromClip(states.a, windowSeconds, onStatus, 'Video A');
-  if (onStatus) onStatus('Saving Video A aside, then analyzing Video B…');
-  await parkClipInIdb('a');
-  await unparkClipFromIdb('b');
-  // Detach again after restore so decoder memory stays free during B analysis.
-  try {
-    const v = $('vb');
-    v.pause();
-    states.b.heldUrl = states.b.url;
-    v.removeAttribute('src');
-    v.load();
-  } catch (e) {}
-  await yieldToBrowser(100);
+  if (onStatus) onStatus('Analyzing Video B audio…');
+  await yieldToBrowser(120);
   const packB = await envelopeFromClip(states.b, windowSeconds, onStatus, 'Video B');
-  if (onStatus) onStatus('Restoring Video A…');
-  await unparkClipFromIdb('a');
 
   if (packA.energy < 0.005 || packB.energy < 0.005) {
     throw new Error('One or both clips have little/no usable audio. Try manual sync or record with audio.');
@@ -2574,8 +2571,10 @@ $('autoSync').onclick = async () => {
   status.textContent = 'Pausing previews for low-memory audio analysis (clips stay saved)…';
   const endSync = beginSuppressFileChanges();
   try {
-    // findAudioOffsets parks each sibling into IDB before analyzing the other (low memory).
+    // Keep Blobs in memory; only detach video decoders for headroom.
     sessionStorage.setItem('scopecam-last-autosync', 'started:' + Date.now());
+    try { await persistClip('a'); } catch (e) {}
+    try { await persistClip('b'); } catch (e) {}
     detachPreviewDecoders();
     updateFileInfo('a', 'Paused for audio analysis — file still loaded.');
     updateFileInfo('b', 'Paused for audio analysis — file still loaded.');
@@ -2614,14 +2613,13 @@ $('autoSync').onclick = async () => {
     updateFileInfo('a');
     updateFileInfo('b');
   } catch (e) {
-    try { if (!states.a.file) await unparkClipFromIdb('a'); } catch (err) {}
-    try { if (!states.b.file) await unparkClipFromIdb('b'); } catch (err) {}
     try { await reattachPreviewDecoders(); } catch (reattachErr) {}
     try {
       if (!previewHealthy(va) && states.a.file) await forceRemountPreview('a');
       if (!previewHealthy(vb) && states.b.file) await forceRemountPreview('b');
     } catch (remountErr) {}
-    lastAutoSyncResult = 'Auto-sync failed: ' + (e.message || e);
+    const msg = (e && e.message) ? e.message : String(e);
+    lastAutoSyncResult = 'Auto-sync failed: ' + msg;
     sessionStorage.setItem('scopecam-last-autosync', lastAutoSyncResult);
     status.textContent = lastAutoSyncResult;
     updateFileInfo('a');
