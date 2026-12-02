@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.32</title>
+<title>ScopeCam Editor v0.33</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.32-LIVE · IF YOU SEE THIS PINK BAR YOU HAVE THE NEW APP</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.33-LIVE · LOW-MEMORY AUTO-SYNC</div>
 
-<h1>ScopeCam Editor <small>v0.32</small></h1>
+<h1>ScopeCam Editor <small>v0.33</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -76,7 +76,7 @@ button,select{touch-action:manipulation}
 
 <section id="imports">
   <h2>Import recordings</h2>
-  <p>Each clip is copied once into this browser’s memory when you choose it (progress shows below). Choosing Video B will not clear Video A. Auto-sync reads memory copies only. On iPhone it temporarily releases the video decoders during analysis (same files come back), and keeps a local backup of both clips so a Safari memory reload can restore them. The file picker may still say “No file chosen” — the status line below each button is what counts.</p>
+  <p>Each clip is stored once as a browser Blob when you choose it. Choosing Video B will not clear Video A. Auto-sync analyzes one clip’s audio at a time (no full-file duplicates) so iPhone Safari is less likely to reload. Decoders pause during analysis and return afterward. A local backup can restore clips if Safari does reload. The file picker may still say “No file chosen” — the status line below each button is what counts.</p>
   <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
   <p id="aInfo" class="file-info" role="status">No file selected.</p>
   <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
@@ -104,7 +104,7 @@ button,select{touch-action:manipulation}
       <summary>Automatic synchronization (audio)</summary>
       <p>Compares the two audio tracks and finds the best alignment. It trims the earlier-starting recording so both begin on the same moment, then resets the export trim range to the shared overlap. iPhone .mov files are handled by demuxing the AAC audio track when the browser cannot decode the container directly.</p>
       <label>Max search window (seconds)
-        <input id="autoSyncWindow" type="number" min="5" max="180" step="1" value="60">
+        <input id="autoSyncWindow" type="number" min="5" max="120" step="1" value="45">
       </label>
       <button id="autoSync">Auto-sync from audio</button>
       <p id="autoSyncStatus" role="status"></p>
@@ -357,7 +357,7 @@ function updateFileInfo(id, extra) {
   const ready = Number.isFinite(dur);
   info.textContent = `Loaded: ${s.file.name} · ${formatBytes(s.file.size)}` +
     (ready ? ` · ${dur.toFixed(1)} s` : ' · loading preview…') +
-    (s.buffer ? ' · ready for auto-sync' : '');
+    (s.file ? ' · ready for auto-sync' : '');
 }
 
 function readBlobAsArrayBuffer(blob, onProgress) {
@@ -435,7 +435,7 @@ function clipDuration(id) {
 async function forceRemountPreview(id) {
   const s = states[id];
   const v = $('v' + id);
-  if (!s?.buffer || !s.file) return false;
+  if (!s?.file) return false;
   const endSuppress = beginSuppressFileChanges();
   const resumeAt = Number.isFinite(v.currentTime) ? v.currentTime : 0;
   const oldUrl = s.url;
@@ -473,7 +473,7 @@ async function forceRemountPreview(id) {
 async function ensurePreviewHealthy(id) {
   const s = states[id];
   const v = $('v' + id);
-  if (!s?.buffer || !s.file) return false;
+  if (!s?.file) return false;
   if (previewHealthy(v)) {
     rememberClipMeta(id);
     return true;
@@ -487,7 +487,7 @@ async function repairSiblingPreviews(exceptId) {
   try {
     for (const id of ['a', 'b']) {
       if (id === exceptId) continue;
-      if (!states[id]?.buffer || !states[id]?.file) continue;
+      if (!states[id]?.file) continue;
       await ensurePreviewHealthy(id);
     }
   } finally {
@@ -569,8 +569,9 @@ async function restoreClipFromSession(id) {
   const blob = row.blob;
   blob.name = row.name || blob.name || ('video' + id.toUpperCase() + '.mp4');
   s.file = blob;
-  s.buffer = await blob.arrayBuffer();
-  s.bufferPromise = Promise.resolve(s.buffer);
+  // Keep only the Blob at rest — materialize ArrayBuffer one clip at a time during sync.
+  s.buffer = null;
+  s.bufferPromise = null;
   s.duration = Number.isFinite(row.duration) ? row.duration : NaN;
   s.events = [];
   s.played = false;
@@ -675,13 +676,12 @@ async function loadImportFromPicker(id, picked) {
       updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… ${pct}%`);
     });
 
-    // One Blob backed by the ArrayBuffer (avoid File() which can duplicate bytes on iOS).
+    // One durable Blob. Drop the temporary ArrayBuffer so Safari only keeps one full copy.
     const memBlob = new Blob([ab], { type });
     memBlob.name = name;
-
-    s.buffer = ab;
-    s.bufferPromise = Promise.resolve(ab);
     s.file = memBlob;
+    s.buffer = null;
+    s.bufferPromise = null;
     s.url = URL.createObjectURL(memBlob);
     v.src = s.url;
     updateFileInfo(id, `Importing “${name}”… loading preview`);
@@ -706,17 +706,61 @@ async function loadImportFromPicker(id, picked) {
   }
 }
 
-async function getCachedArrayBuffer(fileState, onStatus) {
-  const buf = fileState && fileState.buffer;
-  if (buf && typeof buf.byteLength === 'number' && buf.byteLength > 0) {
-    // Fresh copy: MP4Box / decodeAudioData may detach their argument.
-    return buf.slice(0);
+/** Working ArrayBuffer for demux/decode. Never slice() a second full-file copy. */
+async function getWorkingArrayBuffer(fileState, onStatus) {
+  if (!fileState || !fileState.file) {
+    throw new Error(
+      'Missing clip “' +
+      ((fileState && fileState.file && fileState.file.name) || 'video') +
+      '”. Re-choose the file and wait for import to finish.'
+    );
   }
-  throw new Error(
-    'Missing in-memory copy of “' +
-    ((fileState.file && fileState.file.name) || 'video') +
-    '”. Re-choose the file and wait for the import progress to finish.'
-  );
+  if (fileState.buffer && typeof fileState.buffer.byteLength === 'number' && fileState.buffer.byteLength > 0) {
+    const buf = fileState.buffer;
+    // Transfer ownership — caller / MP4Box may detach. Preview keeps using the Blob URL.
+    fileState.buffer = null;
+    fileState.bufferPromise = null;
+    return buf;
+  }
+  if (onStatus) onStatus('Reading “' + (fileState.file.name || 'video') + '” for audio analysis…');
+  // Blob.arrayBuffer() allocates one working copy; we do this for only one clip at a time.
+  return await fileState.file.arrayBuffer();
+}
+
+async function getCachedArrayBuffer(fileState, onStatus) {
+  return getWorkingArrayBuffer(fileState, onStatus);
+}
+
+function yieldToBrowser(ms = 40) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/** Move a clip out of JS heap into IDB so the other clip can be analyzed safely. */
+async function parkClipInIdb(id) {
+  const s = states[id];
+  if (!s?.file) return;
+  await persistClip(id);
+  const v = $('v' + id);
+  try { v.pause(); } catch (e) {}
+  v.removeAttribute('src');
+  try { v.load(); } catch (e) {}
+  if (s.url) {
+    try { URL.revokeObjectURL(s.url); } catch (e) {}
+  }
+  s.url = null;
+  s.heldUrl = null;
+  s.file = null;
+  s.buffer = null;
+  s.bufferPromise = null;
+  updateFileInfo(id, 'Parked in local backup while analyzing the other clip…');
+  await yieldToBrowser(60);
+}
+
+async function unparkClipFromIdb(id) {
+  const ok = await restoreClipFromSession(id);
+  if (!ok) throw new Error('Could not restore Video ' + id.toUpperCase() + ' from local backup.');
+  updateFileInfo(id);
+  return ok;
 }
 
 for (const id of ['a', 'b']) {
@@ -768,7 +812,7 @@ for (const id of ['a', 'b']) {
     if (!f) return;
     if (s.importing) return;
     // Same session clip echo — ignore even while url is briefly null during remount.
-    if (s.file && s.buffer && (f === s.file || (s.file.name === f.name && s.file.size === f.size))) {
+    if (s.file && (f === s.file || (s.file.name === f.name && s.file.size === f.size))) {
       return;
     }
     s.importing = true;
@@ -821,7 +865,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.32 diagnostic',
+    'ScopeCam Editor v0.33 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -858,7 +902,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.32-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.33-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1733,8 +1777,8 @@ async function decodeAudioDataFromFile(file, preloadedBuffer) {
   const ctx = new AC();
   try {
     await ctx.resume().catch(() => {});
-    // decodeAudioData may detach its argument — always pass a fresh copy.
-    return await ctx.decodeAudioData(preloadedBuffer.slice(0));
+    // Use the working buffer directly (may detach). Do not slice another 300MB copy.
+    return await ctx.decodeAudioData(preloadedBuffer);
   } finally {
     await ctx.close().catch(() => {});
   }
@@ -2181,63 +2225,57 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
   const file = fileState.file || fileState;
   const errors = [];
   const preferDemux = likelyContainerNeedsDemux(file) || (file.size || 0) > 12 * 1048576;
+  const large = (file.size || 0) > 40 * 1048576;
 
-  // Sync must use the import-time buffer only — never file.arrayBuffer() / preview File reads.
-  let preloadedBuffer = await getCachedArrayBuffer(fileState, onStatus);
+  // One working ArrayBuffer for THIS clip only. Never keep a second full-file slice.
+  let preloadedBuffer = await getWorkingArrayBuffer(fileState, onStatus);
 
   async function refreshPreloaded() {
-    preloadedBuffer = await getCachedArrayBuffer(fileState, onStatus);
+    preloadedBuffer = await getWorkingArrayBuffer(fileState, onStatus);
     return preloadedBuffer;
   }
 
   if (preferDemux) {
     try {
-      return await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
+      const audioBuf = await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
+      preloadedBuffer = null;
+      await yieldToBrowser();
+      return audioBuf;
     } catch (demuxErr) {
       errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
+      preloadedBuffer = null;
       if (onStatus) {
-        onStatus(
-          `Demux failed for “${file.name}”. Trying other audio extract methods…`
-        );
+        onStatus(`Demux failed for “${file.name}”. Trying other audio extract methods…`);
       }
-      // MP4Box may detach the working slice — take a fresh copy for fallbacks.
       try { await refreshPreloaded(); } catch (e) {}
     }
   }
 
-  // Direct decodeAudioData on full video containers is slow and usually fails for .mov —
-  // only try it for smaller / non-container files, or as a secondary attempt.
-  if (!preferDemux || (file.size || 0) <= 40 * 1048576) {
+  // Avoid direct decode of huge .mov containers (needs another full decode of video bytes).
+  if (!large && (!preferDemux || (file.size || 0) <= 40 * 1048576)) {
     try {
       if (onStatus && preferDemux) onStatus(`Trying direct audio decode for “${file.name}”…`);
-      return await decodeAudioDataFromFile(file, preloadedBuffer);
+      if (!preloadedBuffer) await refreshPreloaded();
+      const audioBuf = await decodeAudioDataFromFile(file, preloadedBuffer);
+      preloadedBuffer = null;
+      await yieldToBrowser();
+      return audioBuf;
     } catch (directErr) {
       errors.push('direct: ' + (directErr && directErr.message ? directErr.message : directErr));
+      preloadedBuffer = null;
       try { await refreshPreloaded(); } catch (e) {}
     }
   }
 
   if (!preferDemux) {
     try {
-      return await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
+      if (!preloadedBuffer) await refreshPreloaded();
+      const audioBuf = await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
+      preloadedBuffer = null;
+      return audioBuf;
     } catch (demuxErr) {
       errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
-      try { await refreshPreloaded(); } catch (e) {}
-    }
-  }
-
-  // Do not play the live preview <video> for probe decode — that clears siblings on WebKit.
-  // Skip element fallback for large/iPhone containers (demux is the supported path).
-  if (!preferDemux) {
-    try {
-      if (onStatus) onStatus(`Extracting audio by playing “${file.name}”…`);
-      const probeFile = new Blob([preloadedBuffer.slice(0)], {
-        type: file.type || 'video/mp4'
-      });
-      probeFile.name = file.name || 'video.mp4';
-      return await decodeAudioViaElement(probeFile, maxSeconds);
-    } catch (fallbackErr) {
-      errors.push('playback: ' + (fallbackErr && fallbackErr.message ? fallbackErr.message : fallbackErr));
+      preloadedBuffer = null;
     }
   }
 
@@ -2247,31 +2285,61 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
   );
 }
 
-async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
-  const bufA = await decodeFileAudio(stateA, windowSeconds + 2, onStatus);
-  const bufB = await decodeFileAudio(stateB, windowSeconds + 2, onStatus);
+async function envelopeFromClip(fileState, windowSeconds, onStatus, label) {
+  if (onStatus) onStatus(`Analyzing audio for ${label} (one file at a time)…`);
+  const buf = await decodeFileAudio(fileState, windowSeconds + 2, onStatus);
   const targetRate = 4000;
-  const rawA = downsample(monoFromBuffer(bufA), bufA.sampleRate, targetRate);
-  const rawB = downsample(monoFromBuffer(bufB), bufB.sampleRate, targetRate);
+  const raw = downsample(monoFromBuffer(buf), buf.sampleRate, targetRate);
+  const duration = buf.duration;
+  const maxSamples = Math.floor(windowSeconds * targetRate);
+  const clipped = raw.subarray(0, Math.min(raw.length, maxSamples));
+  const env = normalize(envelope(clipped, targetRate));
+  const energy = rmsEnergy(raw);
+  await yieldToBrowser(80);
+  return { env, raw, duration, energy, targetRate };
+}
 
-  if (rmsEnergy(rawA) < 0.005 || rmsEnergy(rawB) < 0.005) {
+async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
+  // iPhone-safe path: park the other ~300MB clip in IDB while analyzing one.
+  if (onStatus) onStatus('Saving Video B aside, then analyzing Video A…');
+  await parkClipInIdb('b');
+  await yieldToBrowser(100);
+  const packA = await envelopeFromClip(states.a, windowSeconds, onStatus, 'Video A');
+  if (onStatus) onStatus('Saving Video A aside, then analyzing Video B…');
+  await parkClipInIdb('a');
+  await unparkClipFromIdb('b');
+  // Detach again after restore so decoder memory stays free during B analysis.
+  try {
+    const v = $('vb');
+    v.pause();
+    states.b.heldUrl = states.b.url;
+    v.removeAttribute('src');
+    v.load();
+  } catch (e) {}
+  await yieldToBrowser(100);
+  const packB = await envelopeFromClip(states.b, windowSeconds, onStatus, 'Video B');
+  if (onStatus) onStatus('Restoring Video A…');
+  await unparkClipFromIdb('a');
+
+  if (packA.energy < 0.005 || packB.energy < 0.005) {
     throw new Error('One or both clips have little/no usable audio. Try manual sync or record with audio.');
   }
 
+  const targetRate = packA.targetRate;
   const maxSamples = Math.floor(windowSeconds * targetRate);
-  let a = normalize(envelope(rawA.subarray(0, Math.min(rawA.length, maxSamples)), targetRate));
-  let b = normalize(envelope(rawB.subarray(0, Math.min(rawB.length, maxSamples)), targetRate));
+  const a = packA.env;
+  const b = packB.env;
+  const rawA = packA.raw;
+  const rawB = packB.raw;
   const maxLag = Math.floor(Math.min(a.length, b.length) * 0.9);
+  if (onStatus) onStatus('Aligning audio waveforms…');
   const { lag } = crossCorrelateLag(a, b, maxLag);
   const lagSeconds = lag / targetRate;
 
-  // Positive lag => B is a delayed copy of A => trim beginning of B
-  // Negative lag => A is a delayed copy of B => trim beginning of A
   let trimA = 0, trimB = 0;
   if (lagSeconds >= 0) trimB = lagSeconds;
   else trimA = -lagSeconds;
 
-  // Soft leading-silence trim on the shared overlap after sync
   const startA = Math.floor(trimA * targetRate);
   const startB = Math.floor(trimB * targetRate);
   const sharedLen = Math.min(rawA.length - startA, rawB.length - startB, maxSamples);
@@ -2289,7 +2357,7 @@ async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
   }
   const silenceTrim = Math.min(
     lead / targetRate,
-    Math.max(0, Math.min(bufA.duration - trimA, bufB.duration - trimB) - 0.5)
+    Math.max(0, Math.min(packA.duration - trimA, packB.duration - trimB) - 0.5)
   );
   if (silenceTrim > 0.15) {
     trimA += silenceTrim;
@@ -2297,8 +2365,8 @@ async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
   }
 
   return {
-    offsetA: Math.max(0, Math.min(trimA, bufA.duration - 0.1)),
-    offsetB: Math.max(0, Math.min(trimB, bufB.duration - 0.1)),
+    offsetA: Math.max(0, Math.min(trimA, packA.duration - 0.1)),
+    offsetB: Math.max(0, Math.min(trimB, packB.duration - 0.1)),
     lagSeconds,
     silenceTrim,
     sampleRate: targetRate
@@ -2311,7 +2379,7 @@ $('autoSync').onclick = async () => {
     status.textContent = 'Wait until both imports finish copying into memory.';
     return;
   }
-  if (!states.a.file || !states.b.file || !states.a.buffer || !states.b.buffer) {
+  if (!states.a.file || !states.b.file) {
     status.textContent = 'Choose both videos and wait until each status line says “ready for auto-sync”.';
     return;
   }
@@ -2332,21 +2400,21 @@ $('autoSync').onclick = async () => {
     updateFileInfo('b');
     return;
   }
-  const windowSeconds = Math.max(5, Math.min(180, Number($('autoSyncWindow').value) || 60));
+  const windowSeconds = Math.max(5, Math.min(120, Number($('autoSyncWindow').value) || 45));
   const btn = $('autoSync');
   btn.disabled = true;
   va.pause();
   vb.pause();
-  status.textContent = 'Freeing video decoders for audio analysis…';
+  status.textContent = 'Pausing previews for low-memory audio analysis (clips stay saved)…';
   const endSync = beginSuppressFileChanges();
   try {
-    // Persist first so an iPhone memory-kill during sync can restore clips.
-    await persistClip('a');
-    await persistClip('b');
+    // findAudioOffsets parks each sibling into IDB before analyzing the other (low memory).
     sessionStorage.setItem('scopecam-last-autosync', 'started:' + Date.now());
     detachPreviewDecoders();
-    await new Promise(r => setTimeout(r, 50));
-    status.textContent = 'Analyzing audio from in-memory copies…';
+    updateFileInfo('a', 'Paused for audio analysis — file still loaded.');
+    updateFileInfo('b', 'Paused for audio analysis — file still loaded.');
+    await yieldToBrowser(80);
+    status.textContent = 'Analyzing audio one clip at a time…';
     const result = await findAudioOffsets(
       states.a,
       states.b,
@@ -2380,6 +2448,8 @@ $('autoSync').onclick = async () => {
     updateFileInfo('a');
     updateFileInfo('b');
   } catch (e) {
+    try { if (!states.a.file) await unparkClipFromIdb('a'); } catch (err) {}
+    try { if (!states.b.file) await unparkClipFromIdb('b'); } catch (err) {}
     try { await reattachPreviewDecoders(); } catch (reattachErr) {}
     try {
       if (!previewHealthy(va) && states.a.file) await forceRemountPreview('a');
