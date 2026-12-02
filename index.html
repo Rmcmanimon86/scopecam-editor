@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.39</title>
+<title>ScopeCam Editor v0.40</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,10 +52,10 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.39-STABLE · ROLLBACK TO WORKING SYNC</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.40-STABLE · NO IDB PARK</div>
 
-<h1>ScopeCam Editor <small>v0.39</small></h1>
-<p>Two cameras. One seamless video. <small style="color:#a7c5b0">(Stable rollback — dual-audio mix experiments removed)</small></p>
+<h1>ScopeCam Editor <small>v0.40</small></h1>
+<p>Two cameras. One seamless video. <small style="color:#a7c5b0">(Stable sync: keeps clips in memory, no IndexedDB parking)</small></p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
   <button type="button" role="tab" id="tabEditor" aria-controls="viewEditor" aria-selected="true">Editor</button>
@@ -76,7 +76,7 @@ button,select{touch-action:manipulation}
 
 <section id="imports">
   <h2>Import recordings</h2>
-  <p>Each clip is stored once as a browser Blob when you choose it. Choosing Video B will not clear Video A. Auto-sync analyzes one clip’s audio at a time (no full-file duplicates) so iPhone Safari is less likely to reload. Decoders pause during analysis and return afterward. A local backup can restore clips if Safari does reload. The file picker may still say “No file chosen” — the status line below each button is what counts.</p>
+  <p>Each clip is kept in this tab’s memory when you choose it. Choosing Video B will not clear Video A. Auto-sync pauses the previews, analyzes audio from those memory copies (one at a time), then brings the previews back — it does not move clips into storage mid-sync. Close extra Safari tabs before syncing large iPhone videos. The file picker may still say “No file chosen” — the status line below each button is what counts.</p>
   <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
   <p id="aInfo" class="file-info" role="status">No file selected.</p>
   <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
@@ -357,7 +357,7 @@ function updateFileInfo(id, extra) {
   const ready = Number.isFinite(dur);
   info.textContent = `Loaded: ${s.file.name} · ${formatBytes(s.file.size)}` +
     (ready ? ` · ${dur.toFixed(1)} s` : ' · loading preview…') +
-    (s.file ? ' · ready for auto-sync' : '');
+    (s.buffer && s.buffer.byteLength ? ' · ready for auto-sync' : ' · re-import needed for auto-sync');
 }
 
 function readBlobAsArrayBuffer(blob, onProgress) {
@@ -521,6 +521,11 @@ function openSessionDb() {
 async function persistClip(id) {
   const s = states[id];
   if (!s?.file) return;
+  // Safari can invalidate live large Blobs when they are written to IndexedDB.
+  if ((s.file.size || 0) > 48 * 1048576) {
+    sessionStorage.setItem(SESSION_FLAG, '1');
+    return;
+  }
   try {
     const db = await openSessionDb();
     await new Promise((resolve, reject) => {
@@ -676,12 +681,13 @@ async function loadImportFromPicker(id, picked) {
       updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… ${pct}%`);
     });
 
-    // One durable Blob. Drop the temporary ArrayBuffer so Safari only keeps one full copy.
+    // Keep both Blob (for <video>) and ArrayBuffer (for Auto-sync). Safari's
+    // blob.arrayBuffer() on ~300MB MOVs throws NotFoundError.
     const memBlob = new Blob([ab], { type });
     memBlob.name = name;
     s.file = memBlob;
-    s.buffer = null;
-    s.bufferPromise = null;
+    s.buffer = ab;
+    s.bufferPromise = Promise.resolve(ab);
     s.url = URL.createObjectURL(memBlob);
     v.src = s.url;
     updateFileInfo(id, `Importing “${name}”… loading preview`);
@@ -706,25 +712,25 @@ async function loadImportFromPicker(id, picked) {
   }
 }
 
-/** Working ArrayBuffer for demux/decode. Never slice() a second full-file copy. */
+/** Working ArrayBuffer for demux/decode. Prefer import-time buffer (Safari-safe). */
 async function getWorkingArrayBuffer(fileState, onStatus) {
-  if (!fileState || !fileState.file) {
-    throw new Error(
-      'Missing clip “' +
-      ((fileState && fileState.file && fileState.file.name) || 'video') +
-      '”. Re-choose the file and wait for import to finish.'
-    );
+  const name = (fileState && fileState.file && fileState.file.name) || 'video';
+  if (!fileState || (!fileState.file && !fileState.buffer)) {
+    throw new Error('Missing clip “' + name + '”. Re-import and wait until ready for auto-sync.');
   }
   if (fileState.buffer && typeof fileState.buffer.byteLength === 'number' && fileState.buffer.byteLength > 0) {
-    const buf = fileState.buffer;
-    // Transfer ownership — caller / MP4Box may detach. Preview keeps using the Blob URL.
-    fileState.buffer = null;
-    fileState.bufferPromise = null;
-    return buf;
+    if (onStatus) onStatus('Preparing “' + name + '” for audio analysis…');
+    // Keep master buffer. MP4Box may detach the copy we hand it.
+    return fileState.buffer.slice(0);
   }
-  if (onStatus) onStatus('Reading “' + (fileState.file.name || 'video') + '” for audio analysis…');
-  // Blob.arrayBuffer() allocates one working copy; we do this for only one clip at a time.
-  return await fileState.file.arrayBuffer();
+  if (onStatus) onStatus('Reading “' + name + '” for audio analysis…');
+  try {
+    return await readBlobAsArrayBuffer(fileState.file);
+  } catch (e) {
+    throw new Error(
+      'Could not read “' + name + '” (' + ((e && e.message) || e) + '). Re-import the clip.'
+    );
+  }
 }
 
 async function getCachedArrayBuffer(fileState, onStatus) {
@@ -865,7 +871,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.39 diagnostic',
+    'ScopeCam Editor v0.40 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -902,7 +908,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.39-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.40-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2300,26 +2306,14 @@ async function envelopeFromClip(fileState, windowSeconds, onStatus, label) {
 }
 
 async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
-  // iPhone-safe path: park the other ~300MB clip in IDB while analyzing one.
-  if (onStatus) onStatus('Saving Video B aside, then analyzing Video A…');
-  await parkClipInIdb('b');
-  await yieldToBrowser(100);
+  // Never park into IndexedDB — that deleted clips on Safari ("object can not be found").
+  // Decoders are already detached; analyze one clip at a time from import buffers.
+  if (onStatus) onStatus('Analyzing Video A audio…');
+  await yieldToBrowser(80);
   const packA = await envelopeFromClip(states.a, windowSeconds, onStatus, 'Video A');
-  if (onStatus) onStatus('Saving Video A aside, then analyzing Video B…');
-  await parkClipInIdb('a');
-  await unparkClipFromIdb('b');
-  // Detach again after restore so decoder memory stays free during B analysis.
-  try {
-    const v = $('vb');
-    v.pause();
-    states.b.heldUrl = states.b.url;
-    v.removeAttribute('src');
-    v.load();
-  } catch (e) {}
-  await yieldToBrowser(100);
+  if (onStatus) onStatus('Analyzing Video B audio…');
+  await yieldToBrowser(120);
   const packB = await envelopeFromClip(states.b, windowSeconds, onStatus, 'Video B');
-  if (onStatus) onStatus('Restoring Video A…');
-  await unparkClipFromIdb('a');
 
   if (packA.energy < 0.005 || packB.energy < 0.005) {
     throw new Error('One or both clips have little/no usable audio. Try manual sync or record with audio.');
@@ -2400,15 +2394,18 @@ $('autoSync').onclick = async () => {
     updateFileInfo('b');
     return;
   }
+  if (!states.a.buffer?.byteLength || !states.b.buffer?.byteLength) {
+    status.textContent = 'Import buffers missing. Re-import both videos on this build, wait for “ready for auto-sync”, then try again.';
+    return;
+  }
   const windowSeconds = Math.max(5, Math.min(120, Number($('autoSyncWindow').value) || 45));
   const btn = $('autoSync');
   btn.disabled = true;
   va.pause();
   vb.pause();
-  status.textContent = 'Pausing previews for low-memory audio analysis (clips stay saved)…';
+  status.textContent = 'Pausing previews for audio analysis (files stay in memory)…';
   const endSync = beginSuppressFileChanges();
   try {
-    // findAudioOffsets parks each sibling into IDB before analyzing the other (low memory).
     sessionStorage.setItem('scopecam-last-autosync', 'started:' + Date.now());
     detachPreviewDecoders();
     updateFileInfo('a', 'Paused for audio analysis — file still loaded.');
@@ -2448,8 +2445,6 @@ $('autoSync').onclick = async () => {
     updateFileInfo('a');
     updateFileInfo('b');
   } catch (e) {
-    try { if (!states.a.file) await unparkClipFromIdb('a'); } catch (err) {}
-    try { if (!states.b.file) await unparkClipFromIdb('b'); } catch (err) {}
     try { await reattachPreviewDecoders(); } catch (reattachErr) {}
     try {
       if (!previewHealthy(va) && states.a.file) await forceRemountPreview('a');
