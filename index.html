@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.34</title>
+<title>ScopeCam Editor v0.35</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.34-LIVE · BOTH-AUDIO MIX</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.35-LIVE · DECODED AUDIO MIX</div>
 
-<h1>ScopeCam Editor <small>v0.34</small></h1>
+<h1>ScopeCam Editor <small>v0.35</small></h1>
 <p>Two cameras. One seamless video.</p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -90,7 +90,7 @@ button,select{touch-action:manipulation}
   <div>
     <button id="masterPlay">Play both</button>
     <button id="masterPause">Pause both</button>
-    <label>Preview audio
+    <label>Preview / export audio
       <select id="audio">
         <option value="none">Both muted</option>
         <option value="a">Top only</option>
@@ -98,6 +98,7 @@ button,select{touch-action:manipulation}
         <option value="both">Both (mixed)</option>
       </select>
     </label>
+    <p class="file-info">“Both (mixed)” decodes each clip’s audio and mixes it in Web Audio (required on iPhone, which can only unlock one video sound track).</p>
     <label>Shared timeline <input id="timeline" type="range" min="0" max="0" step="0.01" value="0" disabled style="width:100%"></label>
 
     <details open>
@@ -682,6 +683,7 @@ async function loadImportFromPicker(id, picked) {
     s.file = memBlob;
     s.buffer = null;
     s.bufferPromise = null;
+    if (typeof decodedAudio !== 'undefined') decodedAudio[id] = null;
     s.url = URL.createObjectURL(memBlob);
     v.src = s.url;
     updateFileInfo(id, `Importing “${name}”… loading preview`);
@@ -865,7 +867,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.34 diagnostic',
+    'ScopeCam Editor v0.35 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -877,6 +879,9 @@ function report() {
     'Auto-sync status UI: ' + $('autoSyncStatus').textContent,
     'Auto-sync last result: ' + (lastAutoSyncResult || sessionStorage.getItem('scopecam-last-autosync') || '(none)'),
     'Session flag: ' + (sessionStorage.getItem(SESSION_FLAG) || '(none)'),
+    'Decoded audio cache: A=' + (decodedAudio.a ? (decodedAudio.a.duration.toFixed(2) + 's') : 'no') +
+      ' B=' + (decodedAudio.b ? (decodedAudio.b.duration.toFixed(2) + 's') : 'no'),
+    'Preview audio mix: ' + (previewAudioPlaying ? 'on' : 'off'),
     'Export: ' + $('exportStatus').textContent,
     'Transport: ' + $('transport').textContent,
     'Video A state',
@@ -902,7 +907,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.34-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.35-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1445,108 +1450,188 @@ queueMicrotask(refreshOverlay);
 
 const transport = $('transport');
 
-/* iPhone Safari only plays audio from one <video> at a time when both are unmuted.
-   Mix through Web Audio so “Both” actually includes top + bottom in preview and export. */
-let audioCtx = null, audioSources = null, audioGains = null, audioMaster = null;
+/* iPhone Safari disables all but one <video> audio track. MediaElementSource cannot fix that.
+   Keep both videos muted and mix independently decoded AudioBuffers for preview + export. */
+let audioCtx = null, audioMaster = null;
+const decodedAudio = { a: null, b: null };
+let previewAudioNodes = [];
+let previewAudioPlaying = false;
+let preparingPreviewAudio = false;
 
 function ensureAudioGraph() {
   if (audioCtx) return audioCtx;
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
   audioCtx = new AC();
-  audioSources = [
-    audioCtx.createMediaElementSource(va),
-    audioCtx.createMediaElementSource(vb)
-  ];
-  audioGains = audioSources.map(src => {
-    const g = audioCtx.createGain();
-    src.connect(g);
-    return g;
-  });
   audioMaster = audioCtx.createGain();
   audioMaster.gain.value = 1;
-  audioGains.forEach(g => g.connect(audioMaster));
   audioMaster.connect(audioCtx.destination);
   return audioCtx;
 }
 
-function gainForVideo(v) {
-  return v === va ? audioGains[0] : audioGains[1];
+function stopPreviewAudio() {
+  for (const node of previewAudioNodes) {
+    try { node.stop(); } catch (e) {}
+    try { node.disconnect(); } catch (e) {}
+  }
+  previewAudioNodes = [];
+  previewAudioPlaying = false;
 }
 
-function applyAudioGains() {
-  if (!audioGains) return;
-  const mode = $('audio').value;
-  const top = ordered()[0];
-  const bottom = ordered()[1];
-  let gTop = 0, gBottom = 0;
-  if (mode === 'both') {
-    gTop = 1;
-    gBottom = 1;
-  } else if (mode === 'a') {
-    gTop = 1;
-  } else if (mode === 'b') {
-    gBottom = 1;
-  }
-  gainForVideo(top).gain.value = gTop;
-  gainForVideo(bottom).gain.value = gBottom;
-  // MediaElementSource captures element audio; keep elements unmuted + full volume
-  // so both feeds reach the mixer. Direct element output is redirected into the graph.
-  va.muted = false;
-  vb.muted = false;
+function muteVideosForBufferMix() {
+  // Videos provide picture only; sound comes from decoded buffers.
+  va.muted = true;
+  vb.muted = true;
   va.volume = 1;
   vb.volume = 1;
 }
 
-function audioMode() {
+function audioSelection() {
   const mode = $('audio').value;
-  // Before the Web Audio graph exists, fall back to element mute (still one-at-a-time on iOS).
-  if (!audioCtx) {
-    ordered().forEach((v, i) => {
-      if (mode === 'both') v.muted = false;
-      else if (mode === 'none') v.muted = true;
-      else v.muted = mode !== (i === 0 ? 'a' : 'b');
-    });
-    return;
+  const top = ordered()[0];
+  const bottom = ordered()[1];
+  const slots = [];
+  if (mode === 'none') return slots;
+  const level = mode === 'both' ? 0.85 : 1;
+  if (mode === 'both' || mode === 'a') {
+    slots.push({ id: top === va ? 'a' : 'b', video: top, gain: level });
   }
-  applyAudioGains();
-  audioCtx.resume().catch(() => {});
+  if (mode === 'both' || mode === 'b') {
+    slots.push({ id: bottom === va ? 'a' : 'b', video: bottom, gain: level });
+  }
+  return slots;
+}
+
+async function ensureDecodedAudio(id, onStatus) {
+  if (decodedAudio[id]) return decodedAudio[id];
+  const state = states[id];
+  if (!state?.file) throw new Error('Video ' + id.toUpperCase() + ' is not loaded.');
+  const other = id === 'a' ? 'b' : 'a';
+  const seconds = Math.max(1, (clipDuration(id) || state.file.duration || 120) + 1);
+  if (onStatus) onStatus('Decoding audio from Video ' + id.toUpperCase() + ' for mix…');
+  // Free the sibling from JS heap while decoding this clip’s audio.
+  const siblingHadFile = !!states[other]?.file;
+  if (siblingHadFile) await parkClipInIdb(other);
+  try {
+    const buf = await decodeFileAudio(state, seconds, onStatus);
+    decodedAudio[id] = buf;
+  } finally {
+    if (siblingHadFile && !states[other]?.file) {
+      try { await unparkClipFromIdb(other); } catch (e) {}
+      try {
+        const v = $('v' + other);
+        if (states[other]?.url) {
+          // keep restored preview; mute handled by audioMode
+        }
+      } catch (e) {}
+    }
+  }
+  return decodedAudio[id];
+}
+
+function scheduleBufferSources(slots, destNode, when, onStatus) {
+  const started = [];
+  for (const slot of slots) {
+    const buf = decodedAudio[slot.id];
+    if (!buf) continue;
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    const g = audioCtx.createGain();
+    g.gain.value = slot.gain;
+    src.connect(g);
+    g.connect(destNode);
+    const offsetSec = Math.min(Math.max(0, slot.video.currentTime || 0), Math.max(0, buf.duration - 0.01));
+    try {
+      src.start(when, offsetSec);
+      started.push(src);
+    } catch (e) {
+      if (onStatus) onStatus('Audio start failed for ' + slot.id + ': ' + (e.message || e));
+    }
+  }
+  return started;
+}
+
+async function startPreviewAudio(onStatus) {
+  stopPreviewAudio();
+  const slots = audioSelection();
+  muteVideosForBufferMix();
+  if (!slots.length) return;
+  if (!ensureAudioGraph()) throw new Error('Web Audio unavailable.');
+  await audioCtx.resume().catch(() => {});
+  const resumeT = Math.min(projectTime(va) || 0, duration() || 0);
+  for (const slot of slots) {
+    await ensureDecodedAudio(slot.id, onStatus);
+  }
+  // Re-read slots after possible park/unpark (ordered videos still valid).
+  const liveSlots = audioSelection();
+  for (const slot of liveSlots) {
+    if (!decodedAudio[slot.id]) await ensureDecodedAudio(slot.id, onStatus);
+  }
+  // Park/unpark remounts can reset currentTime — restore shared timeline.
+  try { seekProject(resumeT); } catch (e) {}
+  await yieldToBrowser(40);
+  muteVideosForBufferMix();
+  const finalSlots = audioSelection();
+  const when = audioCtx.currentTime + 0.05;
+  previewAudioNodes = scheduleBufferSources(finalSlots, audioMaster, when, onStatus);
+  previewAudioPlaying = previewAudioNodes.length > 0;
+}
+
+function audioMode() {
+  muteVideosForBufferMix();
+  // If preview is playing, rebuild the buffer mix for the new mode.
+  if (previewAudioPlaying && !va.paused) {
+    startPreviewAudio(msg => { transport.textContent = msg; }).catch(e => {
+      transport.textContent = 'Audio mix failed: ' + (e.message || e);
+    });
+  }
 }
 
 $('audio').onchange = () => {
-  // Select change is a user gesture — safe to create the mixer graph.
-  ensureAudioGraph();
   audioMode();
 };
 audioMode();
 
 function playbackStatus() {
-  transport.textContent = 'Top: ' + (ordered()[0].paused ? 'paused' : 'playing') + ' | Bottom: ' + (ordered()[1].paused ? 'paused' : 'playing');
+  transport.textContent = 'Top: ' + (ordered()[0].paused ? 'paused' : 'playing') + ' | Bottom: ' + (ordered()[1].paused ? 'paused' : 'playing') +
+    (previewAudioPlaying ? ' | audio mix on' : '');
 }
 for (const v of [va, vb]) {
   for (const e of ['playing', 'pause', 'waiting', 'ended', 'error']) v.addEventListener(e, playbackStatus);
 }
 
 $('masterPlay').onclick = async () => {
-  await ensurePreviewHealthy('a');
-  await ensurePreviewHealthy('b');
-  if (!va.src || !vb.src) {
-    transport.textContent = 'Choose both videos first.';
-    return;
-  }
-  if (!duration()) return;
-  const t = projectTime(va) >= duration() - 0.05 ? 0 : Math.min(projectTime(va), duration());
-  seekProject(t);
-  ensureAudioGraph();
-  audioMode();
-  if (audioCtx) await audioCtx.resume().catch(() => {});
-  const results = await Promise.allSettled([va.play(), vb.play()]);
-  playbackStatus();
-  if (results.some(r => r.status === 'rejected')) {
-    transport.textContent += ' | Request rejected: ' + results.filter(r => r.status === 'rejected').map(r => r.reason.name).join(', ');
+  if (preparingPreviewAudio) return;
+  preparingPreviewAudio = true;
+  try {
+    await ensurePreviewHealthy('a');
+    await ensurePreviewHealthy('b');
+    if (!va.src || !vb.src) {
+      transport.textContent = 'Choose both videos first.';
+      return;
+    }
+    if (!duration()) return;
+    const t = projectTime(va) >= duration() - 0.05 ? 0 : Math.min(projectTime(va), duration());
+    seekProject(t);
+    muteVideosForBufferMix();
+    transport.textContent = 'Preparing audio mix…';
+    try {
+      await startPreviewAudio(msg => { transport.textContent = msg; });
+    } catch (e) {
+      transport.textContent = 'Audio mix failed: ' + (e.message || e) + ' — playing muted video.';
+    }
+    if (audioCtx) await audioCtx.resume().catch(() => {});
+    const results = await Promise.allSettled([va.play(), vb.play()]);
+    playbackStatus();
+    if (results.some(r => r.status === 'rejected')) {
+      transport.textContent += ' | Request rejected: ' + results.filter(r => r.status === 'rejected').map(r => r.reason.name).join(', ');
+    }
+  } finally {
+    preparingPreviewAudio = false;
   }
 };
 $('masterPause').onclick = () => {
+  stopPreviewAudio();
   va.pause();
   vb.pause();
   transport.textContent = 'Both paused.';
@@ -1622,6 +1707,7 @@ function applyOffsets(a, b) {
     $('offsetStatus').textContent = 'Choose both clips and valid start points.';
     return false;
   }
+  stopPreviewAudio();
   va.pause();
   vb.pause();
   offsetA = a;
@@ -1659,6 +1745,7 @@ for (const v of [va, vb]) {
 }
 timeline.addEventListener('input', () => {
   const t = Number(timeline.value);
+  stopPreviewAudio();
   va.pause();
   vb.pause();
   seekProject(t);
@@ -1666,6 +1753,7 @@ timeline.addEventListener('input', () => {
 });
 for (const v of [va, vb]) {
   v.addEventListener('ended', () => {
+    stopPreviewAudio();
     va.pause();
     vb.pause();
     refreshTimeline();
@@ -2568,7 +2656,7 @@ $('export').onclick = async () => {
       : [videos[mode === 'a' ? 0 : 1] === va ? 0 : 1];
   const overlay = overlaySettings();
   const ctx = canvas.getContext('2d');
-  let stream, rec, raf, timer, dest, failed = false;
+  let stream, rec, raf, timer, dest, failed = false, exportAudioNodes = [];
   const chunks = [];
   const controls = [...document.querySelectorAll('input,select,button')].filter(x => x.id !== 'cancelExport');
   const old = controls.map(x => x.disabled);
@@ -2621,13 +2709,18 @@ $('export').onclick = async () => {
     status.textContent = 'Preparing export…';
     va.pause();
     vb.pause();
+    stopPreviewAudio();
+    muteVideosForBufferMix();
     if (audioIndexes.length) {
       if (!ensureAudioGraph()) throw Error('Audio capture unavailable; try muted export.');
       await audioCtx.resume();
-      // Route the already-mixed master into the recorder (both clips when mode=both).
-      applyAudioGains();
+      status.textContent = 'Decoding audio for export mix…';
+      const slots = audioSelection();
+      for (const slot of slots) {
+        await ensureDecodedAudio(slot.id, msg => { status.textContent = msg; });
+      }
       dest = audioCtx.createMediaStreamDestination();
-      audioMaster.connect(dest);
+      // Mix decoded buffers into the recorder — independent of muted <video> elements.
     }
     await Promise.all([seek(va), seek(vb)]);
     paint();
@@ -2647,9 +2740,14 @@ $('export').onclick = async () => {
       rec.onerror = e => reject(e.error || Error('Recording failed'));
     });
     finished.catch(() => {});
-    audioMode();
+    muteVideosForBufferMix();
     if (audioCtx) await audioCtx.resume().catch(() => {});
     rec.start(1000);
+    if (dest) {
+      const slots = audioSelection();
+      // Ensure video currentTime matches export start before scheduling.
+      exportAudioNodes = scheduleBufferSources(slots, dest, audioCtx.currentTime + 0.05);
+    }
     await Promise.all([va.play(), vb.play()]);
     const total = rangeEnd - rangeStart;
     const start = performance.now();
@@ -2721,9 +2819,12 @@ $('export').onclick = async () => {
     if (rec && rec.state !== 'inactive') rec.stop();
     va.pause();
     vb.pause();
-    if (dest && audioMaster) {
-      try { audioMaster.disconnect(dest); } catch (e) {}
+    for (const node of exportAudioNodes) {
+      try { node.stop(); } catch (e) {}
+      try { node.disconnect(); } catch (e) {}
     }
+    exportAudioNodes = [];
+    muteVideosForBufferMix();
     if (stream) stream.getTracks().forEach(t => t.stop());
     controls.forEach((x, i) => x.disabled = old[i]);
     $('cancelExport').disabled = true;
