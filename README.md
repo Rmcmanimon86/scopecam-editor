@@ -11,6 +11,7 @@ Browser-based dual-camera editor for aligning two recordings of the same event i
   - Playback / captureStream fallbacks when demux is unavailable
 - Shared timeline, framing, overlays
 - Elapsed overlay time as `SS:th` (seconds : tenths+hundredths)
+- **Saved exports library** (IndexedDB in this browser) with a dedicated Saved tab
 - Diagnostics on a separate tab
 - Experimental 9:16 export via MediaRecorder
 
