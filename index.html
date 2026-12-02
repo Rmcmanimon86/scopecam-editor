@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.30</title>
+<title>ScopeCam Editor v0.31</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -74,7 +74,7 @@ button,select{touch-action:manipulation}
 
 <section id="imports">
   <h2>Import recordings</h2>
-  <p>Each clip is copied once into this browser’s memory when you choose it (progress shows below). Choosing Video B will not clear Video A. Auto-sync reads those memory copies only and does <strong>not</strong> tear down the video players afterward (that was wiping clips on iPhone). The native file picker may still say “No file chosen” — the status line below each button is what counts.</p>
+  <p>Each clip is copied once into this browser’s memory when you choose it (progress shows below). Choosing Video B will not clear Video A. Auto-sync reads memory copies only. On iPhone it temporarily releases the video decoders during analysis (same files come back), and keeps a local backup of both clips so a Safari memory reload can restore them. The file picker may still say “No file chosen” — the status line below each button is what counts.</p>
   <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
   <p id="aInfo" class="file-info" role="status">No file selected.</p>
   <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
@@ -499,6 +499,143 @@ async function repairSiblingPreviews(exceptId) {
  * iPhone and dies when the other file is chosen). Keep only buffer + one File —
  * not a third full-byte Blob copy. Never touch the other clip’s state.
  */
+
+const SESSION_DB = 'scopecam-session';
+const SESSION_STORE = 'clips';
+const SESSION_FLAG = 'scopecam-session-active';
+
+function openSessionDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(SESSION_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SESSION_STORE)) db.createObjectStore(SESSION_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+  });
+}
+
+async function persistClip(id) {
+  const s = states[id];
+  if (!s?.file) return;
+  try {
+    const db = await openSessionDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SESSION_STORE, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.objectStore(SESSION_STORE).put({
+        id,
+        name: s.file.name || (id === 'a' ? 'videoA' : 'videoB'),
+        type: s.file.type || 'video/mp4',
+        size: s.file.size || 0,
+        duration: s.duration,
+        blob: s.file,
+        savedAt: Date.now()
+      }, id);
+    });
+    sessionStorage.setItem(SESSION_FLAG, '1');
+  } catch (e) {
+    console.warn('persistClip failed', id, e);
+  }
+}
+
+async function clearPersistedClip(id) {
+  try {
+    const db = await openSessionDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SESSION_STORE, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.objectStore(SESSION_STORE).delete(id);
+    });
+  } catch (e) {}
+}
+
+async function restoreClipFromSession(id) {
+  const db = await openSessionDb();
+  const row = await new Promise((resolve, reject) => {
+    const tx = db.transaction(SESSION_STORE, 'readonly');
+    const req = tx.objectStore(SESSION_STORE).get(id);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+  if (!row || !row.blob) return false;
+  const s = states[id];
+  const v = $('v' + id);
+  const blob = row.blob;
+  blob.name = row.name || blob.name || ('video' + id.toUpperCase() + '.mp4');
+  s.file = blob;
+  s.buffer = await blob.arrayBuffer();
+  s.bufferPromise = Promise.resolve(s.buffer);
+  s.duration = Number.isFinite(row.duration) ? row.duration : NaN;
+  s.events = [];
+  s.played = false;
+  if (s.url) { try { URL.revokeObjectURL(s.url); } catch (e) {} }
+  s.url = URL.createObjectURL(blob);
+  v.src = s.url;
+  try {
+    await waitForMediaMetadata(v);
+    rememberClipMeta(id);
+  } catch (e) {}
+  updateFileInfo(id);
+  return true;
+}
+
+async function maybeRestoreSession() {
+  if (sessionStorage.getItem(SESSION_FLAG) !== '1') return;
+  if (states.a.file || states.b.file) return;
+  const status = $('autoSyncStatus');
+  if (status) status.textContent = 'Safari reloaded the page (often low memory). Restoring your clips…';
+  let ok = false;
+  try {
+    ok = (await restoreClipFromSession('a')) || ok;
+    ok = (await restoreClipFromSession('b')) || ok;
+    layout();
+    if (status) {
+      status.textContent = ok
+        ? 'Clips restored after a page reload. You can run Auto-sync again.'
+        : 'Could not restore clips after reload. Please import them again.';
+    }
+  } catch (e) {
+    if (status) status.textContent = 'Restore failed: ' + (e.message || e) + '. Please import again.';
+  }
+}
+
+/** Free decoder memory without destroying blob URLs (iPhone Auto-sync). */
+function detachPreviewDecoders() {
+  for (const id of ['a', 'b']) {
+    const v = $('v' + id);
+    const s = states[id];
+    if (!s?.url) continue;
+    try { v.pause(); } catch (e) {}
+    s.heldUrl = s.url;
+    v.removeAttribute('src');
+    try { v.load(); } catch (e) {}
+  }
+}
+
+async function reattachPreviewDecoders() {
+  for (const id of ['a', 'b']) {
+    const v = $('v' + id);
+    const s = states[id];
+    const url = s?.url || s?.heldUrl;
+    if (!url || !s?.file) continue;
+    s.url = url;
+    v.src = url;
+    try {
+      await waitForMediaMetadata(v);
+      rememberClipMeta(id);
+    } catch (e) {
+      await forceRemountPreview(id);
+    }
+    s.heldUrl = null;
+    updateFileInfo(id);
+  }
+  layout();
+}
+
 async function loadImportFromPicker(id, picked) {
   const s = states[id];
   const v = $('v' + id);
@@ -536,40 +673,32 @@ async function loadImportFromPicker(id, picked) {
       updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… ${pct}%`);
     });
 
-    // One memory-backed File for preview + metadata. Sync uses s.buffer only.
-    let memFile;
-    try {
-      memFile = new File([ab], name, { type, lastModified: Date.now() });
-    } catch (e) {
-      memFile = new Blob([ab], { type });
-      memFile.name = name;
-    }
+    // One Blob backed by the ArrayBuffer (avoid File() which can duplicate bytes on iOS).
+    const memBlob = new Blob([ab], { type });
+    memBlob.name = name;
 
     s.buffer = ab;
     s.bufferPromise = Promise.resolve(ab);
-    s.file = memFile;
-    s.url = URL.createObjectURL(memFile);
+    s.file = memBlob;
+    s.url = URL.createObjectURL(memBlob);
     v.src = s.url;
     updateFileInfo(id, `Importing “${name}”… loading preview`);
     try {
       await waitForMediaMetadata(v);
       rememberClipMeta(id);
     } catch (e) {
-      // Keep the in-memory file even if this browser cannot decode the video track yet.
       updateFileInfo(id, `Loaded “${name}” (${formatBytes(size)}) — preview metadata unavailable (${e.message || e}). Auto-sync may still work.`);
       await repairSiblingPreviews(id);
-      reflectFileInInput(id, memFile);
+      persistClip(id);
       return;
     }
     layout();
     updateFileInfo(id);
-    // Choosing B must not leave A blank if the browser dropped A's media during the copy.
     await repairSiblingPreviews(id);
     await ensurePreviewHealthy(id);
     layout();
     updateFileInfo(id);
-    // Reflect AFTER repairs so iOS change echoes cannot re-enter mid-import.
-    reflectFileInInput(id, memFile);
+    persistClip(id);
   } finally {
     endSuppress();
   }
@@ -690,7 +819,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.30 diagnostic',
+    'ScopeCam Editor v0.31 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -700,7 +829,8 @@ function report() {
     'Shared duration(): ' + duration(),
     'Overlay enabled: ' + $('ovOn').checked,
     'Auto-sync status UI: ' + $('autoSyncStatus').textContent,
-    'Auto-sync last result: ' + (lastAutoSyncResult || '(none)'),
+    'Auto-sync last result: ' + (lastAutoSyncResult || sessionStorage.getItem('scopecam-last-autosync') || '(none)'),
+    'Session flag: ' + (sessionStorage.getItem(SESSION_FLAG) || '(none)'),
     'Export: ' + $('exportStatus').textContent,
     'Transport: ' + $('transport').textContent,
     'Video A state',
@@ -726,7 +856,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.30-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.31-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2205,18 +2335,24 @@ $('autoSync').onclick = async () => {
   btn.disabled = true;
   va.pause();
   vb.pause();
-  status.textContent = 'Analyzing audio from in-memory copies…';
+  status.textContent = 'Freeing video decoders for audio analysis…';
   const endSync = beginSuppressFileChanges();
   try {
-    await new Promise(r => setTimeout(r, 30));
+    // Persist first so an iPhone memory-kill during sync can restore clips.
+    await persistClip('a');
+    await persistClip('b');
+    sessionStorage.setItem('scopecam-last-autosync', 'started:' + Date.now());
+    detachPreviewDecoders();
+    await new Promise(r => setTimeout(r, 50));
+    status.textContent = 'Analyzing audio from in-memory copies…';
     const result = await findAudioOffsets(
       states.a,
       states.b,
       windowSeconds,
       msg => { status.textContent = msg; }
     );
-    // Do NOT remount both players after sync — that was blanking iPhone previews.
-    // Apply offsets with a seek only; remount only if a player was actually emptied.
+    status.textContent = 'Restoring video previews…';
+    await reattachPreviewDecoders();
     status.textContent = 'Applying sync offsets…';
     const applied = applyOffsets(
       Number(result.offsetA.toFixed(3)),
@@ -2237,16 +2373,18 @@ $('autoSync').onclick = async () => {
       ? ` (includes ${result.silenceTrim.toFixed(2)} s shared leading quiet)`
       : '';
     lastAutoSyncResult = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. healthyA=${previewHealthy(va)} healthyB=${previewHealthy(vb)}`;
+    sessionStorage.setItem('scopecam-last-autosync', lastAutoSyncResult);
     status.textContent = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. Review playback, then fine-tune manually if needed.`;
     updateFileInfo('a');
     updateFileInfo('b');
   } catch (e) {
-    // Keep whatever is on screen; only remount if blank.
+    try { await reattachPreviewDecoders(); } catch (reattachErr) {}
     try {
       if (!previewHealthy(va) && states.a.file) await forceRemountPreview('a');
       if (!previewHealthy(vb) && states.b.file) await forceRemountPreview('b');
     } catch (remountErr) {}
     lastAutoSyncResult = 'Auto-sync failed: ' + (e.message || e);
+    sessionStorage.setItem('scopecam-last-autosync', lastAutoSyncResult);
     status.textContent = lastAutoSyncResult;
     updateFileInfo('a');
     updateFileInfo('b');
@@ -2477,6 +2615,8 @@ for (const v of [va, vb]) {
   for (const e of ['loadedmetadata', 'durationchange', 'emptied']) v.addEventListener(e, estimate);
 }
 estimate();
+
+queueMicrotask(() => { maybeRestoreSession(); });
 </script>
 </body>
 </html>
