@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.38</title>
+<title>ScopeCam Editor v0.39</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,10 +52,10 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.38-LIVE · KEEP MEMORY BUFFER</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.39-STABLE · ROLLBACK TO WORKING SYNC</div>
 
-<h1>ScopeCam Editor <small>v0.38</small></h1>
-<p>Two cameras. One seamless video.</p>
+<h1>ScopeCam Editor <small>v0.39</small></h1>
+<p>Two cameras. One seamless video. <small style="color:#a7c5b0">(Stable rollback — dual-audio mix experiments removed)</small></p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
   <button type="button" role="tab" id="tabEditor" aria-controls="viewEditor" aria-selected="true">Editor</button>
@@ -90,15 +90,14 @@ button,select{touch-action:manipulation}
   <div>
     <button id="masterPlay">Play both</button>
     <button id="masterPause">Pause both</button>
-    <label>Preview / export audio
+    <label>Preview audio
       <select id="audio">
         <option value="none">Both muted</option>
         <option value="a">Top only</option>
         <option value="b">Bottom only</option>
-        <option value="both">Both (mixed)</option>
+        <option value="both">Neither muted</option>
       </select>
     </label>
-    <p class="file-info">“Both (mixed)” decodes each clip’s audio and mixes it in Web Audio (required on iPhone, which can only unlock one video sound track).</p>
     <label>Shared timeline <input id="timeline" type="range" min="0" max="0" step="0.01" value="0" disabled style="width:100%"></label>
 
     <details open>
@@ -522,12 +521,6 @@ function openSessionDb() {
 async function persistClip(id) {
   const s = states[id];
   if (!s?.file) return;
-  // Safari: writing very large Blobs into IndexedDB can make later reads of the
-  // same in-memory Blob throw NotFoundError ("The object can not be found here").
-  if ((s.file.size || 0) > 48 * 1048576) {
-    sessionStorage.setItem(SESSION_FLAG, '1');
-    return;
-  }
   try {
     const db = await openSessionDb();
     await new Promise((resolve, reject) => {
@@ -683,14 +676,12 @@ async function loadImportFromPicker(id, picked) {
       updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… ${pct}%`);
     });
 
-    // Keep the import ArrayBuffer — Safari often fails blob.arrayBuffer() on ~300MB MOVs
-    // with NotFoundError ("The object can not be found here").
+    // One durable Blob. Drop the temporary ArrayBuffer so Safari only keeps one full copy.
     const memBlob = new Blob([ab], { type });
     memBlob.name = name;
     s.file = memBlob;
-    s.buffer = ab;
-    s.bufferPromise = Promise.resolve(ab);
-    if (typeof decodedAudio !== 'undefined') decodedAudio[id] = null;
+    s.buffer = null;
+    s.bufferPromise = null;
     s.url = URL.createObjectURL(memBlob);
     v.src = s.url;
     updateFileInfo(id, `Importing “${name}”… loading preview`);
@@ -715,35 +706,25 @@ async function loadImportFromPicker(id, picked) {
   }
 }
 
-/** Working ArrayBuffer for demux/decode. Prefer the import-time buffer (Safari-safe). */
+/** Working ArrayBuffer for demux/decode. Never slice() a second full-file copy. */
 async function getWorkingArrayBuffer(fileState, onStatus) {
-  const name = (fileState && fileState.file && fileState.file.name) || 'video';
-  if (!fileState || (!fileState.file && !fileState.buffer)) {
-    throw new Error('Missing clip “' + name + '”. Re-choose the file and wait for import to finish.');
+  if (!fileState || !fileState.file) {
+    throw new Error(
+      'Missing clip “' +
+      ((fileState && fileState.file && fileState.file.name) || 'video') +
+      '”. Re-choose the file and wait for import to finish.'
+    );
   }
-  // Keep the master buffer intact. MP4Box/decodeAudioData may detach their argument,
-  // so hand them a slice and leave fileState.buffer available for the next operation.
   if (fileState.buffer && typeof fileState.buffer.byteLength === 'number' && fileState.buffer.byteLength > 0) {
-    if (onStatus) onStatus('Preparing “' + name + '” for audio analysis…');
-    await yieldToBrowser(20);
-    return fileState.buffer.slice(0);
+    const buf = fileState.buffer;
+    // Transfer ownership — caller / MP4Box may detach. Preview keeps using the Blob URL.
+    fileState.buffer = null;
+    fileState.bufferPromise = null;
+    return buf;
   }
-  if (onStatus) onStatus('Reading “' + name + '” for audio analysis…');
-  // Avoid blob.arrayBuffer() on iOS — it throws NotFoundError on large MOVs.
-  // FileReader is the reliable path when the import buffer was dropped.
-  try {
-    return await readBlobAsArrayBuffer(fileState.file);
-  } catch (e1) {
-    try {
-      return await fileState.file.arrayBuffer();
-    } catch (e2) {
-      const msg = (e1 && e1.message) || (e2 && e2.message) || String(e1 || e2);
-      throw new Error(
-        'Could not read “' + name + '” (' + msg + '). ' +
-        'Re-import the clip (wait until status says ready for auto-sync) and try again.'
-      );
-    }
-  }
+  if (onStatus) onStatus('Reading “' + (fileState.file.name || 'video') + '” for audio analysis…');
+  // Blob.arrayBuffer() allocates one working copy; we do this for only one clip at a time.
+  return await fileState.file.arrayBuffer();
 }
 
 async function getCachedArrayBuffer(fileState, onStatus) {
@@ -884,7 +865,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.38 diagnostic',
+    'ScopeCam Editor v0.39 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -896,9 +877,6 @@ function report() {
     'Auto-sync status UI: ' + $('autoSyncStatus').textContent,
     'Auto-sync last result: ' + (lastAutoSyncResult || sessionStorage.getItem('scopecam-last-autosync') || '(none)'),
     'Session flag: ' + (sessionStorage.getItem(SESSION_FLAG) || '(none)'),
-    'Decoded audio cache: A=' + (decodedAudio.a ? (decodedAudio.a.duration.toFixed(2) + 's') : 'no') +
-      ' B=' + (decodedAudio.b ? (decodedAudio.b.duration.toFixed(2) + 's') : 'no'),
-    'Preview audio mix: ' + (previewAudioPlaying ? 'on' : 'off'),
     'Export: ' + $('exportStatus').textContent,
     'Transport: ' + $('transport').textContent,
     'Video A state',
@@ -924,7 +902,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.38-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.39-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1466,200 +1444,42 @@ for (const e of ['timeupdate', 'seeked', 'loadeddata']) va.addEventListener(e, r
 queueMicrotask(refreshOverlay);
 
 const transport = $('transport');
-
-/* iPhone Safari disables all but one <video> audio track. MediaElementSource cannot fix that.
-   Keep both videos muted and mix independently decoded AudioBuffers for preview + export. */
-let audioCtx = null, audioMaster = null;
-const decodedAudio = { a: null, b: null };
-let previewAudioNodes = [];
-let previewAudioPlaying = false;
-let preparingPreviewAudio = false;
-
-function ensureAudioGraph() {
-  if (audioCtx) return audioCtx;
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) return null;
-  audioCtx = new AC();
-  audioMaster = audioCtx.createGain();
-  audioMaster.gain.value = 1;
-  audioMaster.connect(audioCtx.destination);
-  return audioCtx;
-}
-
-function stopPreviewAudio() {
-  for (const node of previewAudioNodes) {
-    try { node.stop(); } catch (e) {}
-    try { node.disconnect(); } catch (e) {}
-  }
-  previewAudioNodes = [];
-  previewAudioPlaying = false;
-}
-
-function muteVideosForBufferMix() {
-  // Videos provide picture only; sound comes from decoded buffers.
-  va.muted = true;
-  vb.muted = true;
-  va.volume = 1;
-  vb.volume = 1;
-}
-
-function audioSelection() {
-  const mode = $('audio').value;
-  const top = ordered()[0];
-  const bottom = ordered()[1];
-  const slots = [];
-  if (mode === 'none') return slots;
-  const level = mode === 'both' ? 0.85 : 1;
-  if (mode === 'both' || mode === 'a') {
-    slots.push({ id: top === va ? 'a' : 'b', video: top, gain: level });
-  }
-  if (mode === 'both' || mode === 'b') {
-    slots.push({ id: bottom === va ? 'a' : 'b', video: bottom, gain: level });
-  }
-  return slots;
-}
-
-async function ensureDecodedAudio(id, onStatus) {
-  if (decodedAudio[id]) return decodedAudio[id];
-  const state = states[id];
-  if (!state?.file) throw new Error('Video ' + id.toUpperCase() + ' is not loaded.');
-  // Do NOT park/unpark here — that was blanking the other preview (top video looked “dead”).
-  // Decode one clip at a time from its Blob while both <video> elements stay mounted.
-  const seconds = Math.max(1, (clipDuration(id) || 120) + 1);
-  if (onStatus) onStatus('Decoding audio from Video ' + id.toUpperCase() + ' for mix…');
-  const buf = await decodeFileAudio(state, seconds, onStatus);
-  decodedAudio[id] = buf;
-  await yieldToBrowser(60);
-  return decodedAudio[id];
-}
-
-async function restorePreviewPair(resumeT) {
-  layout();
-  muteVideosForBufferMix();
-  await ensurePreviewHealthy('a');
-  await ensurePreviewHealthy('b');
-  if (Number.isFinite(resumeT)) {
-    try { seekProject(resumeT); } catch (e) {}
-  }
-  // Give WebKit a beat to attach decoders after any remount.
-  await yieldToBrowser(80);
-  layout();
-  muteVideosForBufferMix();
-}
-
-function scheduleBufferSources(slots, destNode, when, onStatus) {
-  const started = [];
-  for (const slot of slots) {
-    const buf = decodedAudio[slot.id];
-    if (!buf) continue;
-    const src = audioCtx.createBufferSource();
-    src.buffer = buf;
-    const g = audioCtx.createGain();
-    g.gain.value = slot.gain;
-    src.connect(g);
-    g.connect(destNode);
-    const offsetSec = Math.min(Math.max(0, slot.video.currentTime || 0), Math.max(0, buf.duration - 0.01));
-    try {
-      src.start(when, offsetSec);
-      started.push(src);
-    } catch (e) {
-      if (onStatus) onStatus('Audio start failed for ' + slot.id + ': ' + (e.message || e));
-    }
-  }
-  return started;
-}
-
-async function startPreviewAudio(onStatus) {
-  stopPreviewAudio();
-  const slots = audioSelection();
-  muteVideosForBufferMix();
-  if (!slots.length) return;
-  if (!ensureAudioGraph()) throw new Error('Web Audio unavailable.');
-  await audioCtx.resume().catch(() => {});
-  const resumeT = Math.min(projectTime(va) || 0, duration() || 0);
-  for (const slot of slots) {
-    await ensureDecodedAudio(slot.id, onStatus);
-  }
-  await restorePreviewPair(resumeT);
-  const finalSlots = audioSelection();
-  const when = audioCtx.currentTime + 0.05;
-  previewAudioNodes = scheduleBufferSources(finalSlots, audioMaster, when, onStatus);
-  previewAudioPlaying = previewAudioNodes.length > 0;
-}
-
 function audioMode() {
-  muteVideosForBufferMix();
-  // If preview is playing, rebuild the buffer mix for the new mode.
-  if (previewAudioPlaying && !va.paused) {
-    startPreviewAudio(msg => { transport.textContent = msg; }).catch(e => {
-      transport.textContent = 'Audio mix failed: ' + (e.message || e);
-    });
-  }
+  const mode = $('audio').value;
+  ordered().forEach((v, i) => {
+    if (mode === 'both') v.muted = false;
+    else if (mode === 'none') v.muted = true;
+    else v.muted = mode !== (i === 0 ? 'a' : 'b');
+  });
 }
-
-$('audio').onchange = () => {
-  audioMode();
-};
+$('audio').onchange = audioMode;
 audioMode();
 
 function playbackStatus() {
-  transport.textContent = 'Top: ' + (ordered()[0].paused ? 'paused' : 'playing') + ' | Bottom: ' + (ordered()[1].paused ? 'paused' : 'playing') +
-    (previewAudioPlaying ? ' | audio mix on' : '');
+  transport.textContent = 'Top: ' + (ordered()[0].paused ? 'paused' : 'playing') + ' | Bottom: ' + (ordered()[1].paused ? 'paused' : 'playing');
 }
 for (const v of [va, vb]) {
   for (const e of ['playing', 'pause', 'waiting', 'ended', 'error']) v.addEventListener(e, playbackStatus);
 }
 
 $('masterPlay').onclick = async () => {
-  if (preparingPreviewAudio) return;
-  preparingPreviewAudio = true;
-  try {
-    await restorePreviewPair(Math.min(projectTime(va) || 0, duration() || 0));
-    if (!va.src || !vb.src || !states.a.file || !states.b.file) {
-      transport.textContent = 'Choose both videos first.';
-      return;
-    }
-    if (!duration()) return;
-    const t = projectTime(va) >= duration() - 0.05 ? 0 : Math.min(projectTime(va), duration());
-    seekProject(t);
-    muteVideosForBufferMix();
-    const mode = $('audio').value;
-    if (mode !== 'none') {
-      transport.textContent = 'Preparing audio mix (videos stay loaded)…';
-      try {
-        await startPreviewAudio(msg => { transport.textContent = msg; });
-      } catch (e) {
-        transport.textContent = 'Audio mix failed: ' + (e.message || e) + ' — playing muted video.';
-        stopPreviewAudio();
-      }
-      await restorePreviewPair(t);
-    }
-    if (audioCtx) await audioCtx.resume().catch(() => {});
-    muteVideosForBufferMix();
-    // Start bottom then top — on some iPhones starting the heavy top clip second is more reliable.
-    const results = [];
-    try { results.push(await vb.play().then(() => ({ status: 'fulfilled' })).catch(e => ({ status: 'rejected', reason: e }))); }
-    catch (e) { results.push({ status: 'rejected', reason: e }); }
-    await yieldToBrowser(30);
-    try { results.push(await va.play().then(() => ({ status: 'fulfilled' })).catch(e => ({ status: 'rejected', reason: e }))); }
-    catch (e) { results.push({ status: 'rejected', reason: e }); }
-    // If top failed, remount once and retry.
-    if (va.paused) {
-      await ensurePreviewHealthy('a');
-      seekProject(Math.min(projectTime(vb) || t, duration() || t));
-      muteVideosForBufferMix();
-      try { await va.play(); } catch (e) {}
-    }
-    playbackStatus();
-    if (results.some(r => r.status === 'rejected')) {
-      transport.textContent += ' | Request rejected: ' + results.filter(r => r.status === 'rejected').map(r => (r.reason && r.reason.name) || 'error').join(', ');
-    }
-  } finally {
-    preparingPreviewAudio = false;
+  await ensurePreviewHealthy('a');
+  await ensurePreviewHealthy('b');
+  if (!va.src || !vb.src) {
+    transport.textContent = 'Choose both videos first.';
+    return;
+  }
+  if (!duration()) return;
+  const t = projectTime(va) >= duration() - 0.05 ? 0 : Math.min(projectTime(va), duration());
+  seekProject(t);
+  audioMode();
+  const results = await Promise.allSettled([va.play(), vb.play()]);
+  playbackStatus();
+  if (results.some(r => r.status === 'rejected')) {
+    transport.textContent += ' | Request rejected: ' + results.filter(r => r.status === 'rejected').map(r => r.reason.name).join(', ');
   }
 };
 $('masterPause').onclick = () => {
-  stopPreviewAudio();
   va.pause();
   vb.pause();
   transport.textContent = 'Both paused.';
@@ -1735,7 +1555,6 @@ function applyOffsets(a, b) {
     $('offsetStatus').textContent = 'Choose both clips and valid start points.';
     return false;
   }
-  stopPreviewAudio();
   va.pause();
   vb.pause();
   offsetA = a;
@@ -1773,7 +1592,6 @@ for (const v of [va, vb]) {
 }
 timeline.addEventListener('input', () => {
   const t = Number(timeline.value);
-  stopPreviewAudio();
   va.pause();
   vb.pause();
   seekProject(t);
@@ -1781,7 +1599,6 @@ timeline.addEventListener('input', () => {
 });
 for (const v of [va, vb]) {
   v.addEventListener('ended', () => {
-    stopPreviewAudio();
     va.pause();
     vb.pause();
     refreshTimeline();
@@ -2483,15 +2300,26 @@ async function envelopeFromClip(fileState, windowSeconds, onStatus, label) {
 }
 
 async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
-  // Do not park clips into IndexedDB here. Safari often returns
-  // NotFoundError: "The object can not be found here" for large Blob restores.
-  // Decoders are already detached by Auto-sync; analyze one clip at a time in place.
-  if (onStatus) onStatus('Analyzing Video A audio…');
-  await yieldToBrowser(80);
+  // iPhone-safe path: park the other ~300MB clip in IDB while analyzing one.
+  if (onStatus) onStatus('Saving Video B aside, then analyzing Video A…');
+  await parkClipInIdb('b');
+  await yieldToBrowser(100);
   const packA = await envelopeFromClip(states.a, windowSeconds, onStatus, 'Video A');
-  if (onStatus) onStatus('Analyzing Video B audio…');
-  await yieldToBrowser(120);
+  if (onStatus) onStatus('Saving Video A aside, then analyzing Video B…');
+  await parkClipInIdb('a');
+  await unparkClipFromIdb('b');
+  // Detach again after restore so decoder memory stays free during B analysis.
+  try {
+    const v = $('vb');
+    v.pause();
+    states.b.heldUrl = states.b.url;
+    v.removeAttribute('src');
+    v.load();
+  } catch (e) {}
+  await yieldToBrowser(100);
   const packB = await envelopeFromClip(states.b, windowSeconds, onStatus, 'Video B');
+  if (onStatus) onStatus('Restoring Video A…');
+  await unparkClipFromIdb('a');
 
   if (packA.energy < 0.005 || packB.energy < 0.005) {
     throw new Error('One or both clips have little/no usable audio. Try manual sync or record with audio.');
@@ -2572,10 +2400,6 @@ $('autoSync').onclick = async () => {
     updateFileInfo('b');
     return;
   }
-  if (!states.a.buffer || !states.a.buffer.byteLength || !states.b.buffer || !states.b.buffer.byteLength) {
-    status.textContent = 'Clips are missing their import buffers (needed on iPhone). Re-import both videos, wait until each says ready for auto-sync, then try again.';
-    return;
-  }
   const windowSeconds = Math.max(5, Math.min(120, Number($('autoSyncWindow').value) || 45));
   const btn = $('autoSync');
   btn.disabled = true;
@@ -2584,8 +2408,7 @@ $('autoSync').onclick = async () => {
   status.textContent = 'Pausing previews for low-memory audio analysis (clips stay saved)…';
   const endSync = beginSuppressFileChanges();
   try {
-    // Keep Blobs + import buffers in memory; only detach video decoders for headroom.
-    // Do not persistClip() here — Safari large-Blob IDB writes can invalidate live clips.
+    // findAudioOffsets parks each sibling into IDB before analyzing the other (low memory).
     sessionStorage.setItem('scopecam-last-autosync', 'started:' + Date.now());
     detachPreviewDecoders();
     updateFileInfo('a', 'Paused for audio analysis — file still loaded.');
@@ -2625,13 +2448,14 @@ $('autoSync').onclick = async () => {
     updateFileInfo('a');
     updateFileInfo('b');
   } catch (e) {
+    try { if (!states.a.file) await unparkClipFromIdb('a'); } catch (err) {}
+    try { if (!states.b.file) await unparkClipFromIdb('b'); } catch (err) {}
     try { await reattachPreviewDecoders(); } catch (reattachErr) {}
     try {
       if (!previewHealthy(va) && states.a.file) await forceRemountPreview('a');
       if (!previewHealthy(vb) && states.b.file) await forceRemountPreview('b');
     } catch (remountErr) {}
-    const msg = (e && e.message) ? e.message : String(e);
-    lastAutoSyncResult = 'Auto-sync failed: ' + msg;
+    lastAutoSyncResult = 'Auto-sync failed: ' + (e.message || e);
     sessionStorage.setItem('scopecam-last-autosync', lastAutoSyncResult);
     status.textContent = lastAutoSyncResult;
     updateFileInfo('a');
@@ -2643,7 +2467,7 @@ $('autoSync').onclick = async () => {
 };
 
 /* ---------- Export ---------- */
-let exporting = false, cancelExport = false, exportUrl = null;
+let exporting = false, cancelExport = false, exportUrl = null, audioCtx = null, audioNodes = null;
 $('cancelExport').onclick = () => {
   cancelExport = true;
 };
@@ -2677,7 +2501,7 @@ $('export').onclick = async () => {
       : [videos[mode === 'a' ? 0 : 1] === va ? 0 : 1];
   const overlay = overlaySettings();
   const ctx = canvas.getContext('2d');
-  let stream, rec, raf, timer, dest, failed = false, exportAudioNodes = [];
+  let stream, rec, raf, timer, dest, failed = false;
   const chunks = [];
   const controls = [...document.querySelectorAll('input,select,button')].filter(x => x.id !== 'cancelExport');
   const old = controls.map(x => x.disabled);
@@ -2730,19 +2554,17 @@ $('export').onclick = async () => {
     status.textContent = 'Preparing export…';
     va.pause();
     vb.pause();
-    stopPreviewAudio();
-    muteVideosForBufferMix();
     if (audioIndexes.length) {
-      if (!ensureAudioGraph()) throw Error('Audio capture unavailable; try muted export.');
-      await audioCtx.resume();
-      status.textContent = 'Decoding audio for export mix…';
-      const slots = audioSelection();
-      for (const slot of slots) {
-        await ensureDecodedAudio(slot.id, msg => { status.textContent = msg; });
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw Error('Audio capture unavailable; try muted export.');
+      if (!audioCtx) {
+        audioCtx = new AC();
+        audioNodes = [audioCtx.createMediaElementSource(va), audioCtx.createMediaElementSource(vb)];
+        audioNodes.forEach(n => n.connect(audioCtx.destination));
       }
+      await audioCtx.resume();
       dest = audioCtx.createMediaStreamDestination();
-      // Mix decoded buffers into the recorder — independent of muted <video> elements.
-      await restorePreviewPair(rangeStart);
+      audioIndexes.forEach(i => audioNodes[i].connect(dest));
     }
     await Promise.all([seek(va), seek(vb)]);
     paint();
@@ -2762,14 +2584,8 @@ $('export').onclick = async () => {
       rec.onerror = e => reject(e.error || Error('Recording failed'));
     });
     finished.catch(() => {});
-    muteVideosForBufferMix();
-    if (audioCtx) await audioCtx.resume().catch(() => {});
+    audioMode();
     rec.start(1000);
-    if (dest) {
-      const slots = audioSelection();
-      // Ensure video currentTime matches export start before scheduling.
-      exportAudioNodes = scheduleBufferSources(slots, dest, audioCtx.currentTime + 0.05);
-    }
     await Promise.all([va.play(), vb.play()]);
     const total = rangeEnd - rangeStart;
     const start = performance.now();
@@ -2841,12 +2657,11 @@ $('export').onclick = async () => {
     if (rec && rec.state !== 'inactive') rec.stop();
     va.pause();
     vb.pause();
-    for (const node of exportAudioNodes) {
-      try { node.stop(); } catch (e) {}
-      try { node.disconnect(); } catch (e) {}
+    if (dest && audioNodes) {
+      audioIndexes.forEach(i => {
+        try { audioNodes[i].disconnect(dest); } catch (e) {}
+      });
     }
-    exportAudioNodes = [];
-    muteVideosForBufferMix();
     if (stream) stream.getTracks().forEach(t => t.stop());
     controls.forEach((x, i) => x.disabled = old[i]);
     $('cancelExport').disabled = true;
