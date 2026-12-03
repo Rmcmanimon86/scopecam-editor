@@ -1,0 +1,2775 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ScopeCam Editor v0.43</title>
+<style>
+*{box-sizing:border-box}
+body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
+section{background:#22272d;padding:16px;border-radius:14px;margin:14px 0}
+h1{font-size:29px}
+h2{font-size:19px}
+small,p{color:#c1c7ce}
+button,input{font:inherit;max-width:100%;margin:8px 0}
+button{background:#a7c5b0;color:#14221a;border:0;padding:12px;border-radius:8px}
+video{display:block;width:100%;max-height:320px;background:#08090a;border-radius:8px;margin:12px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#c1c7ce}
+label{display:block}
+#stage{aspect-ratio:9/16;max-width:360px;margin:auto;background:#000;display:flex;flex-direction:column;overflow:hidden;border-radius:10px;position:relative}
+#stage video{width:100%;min-height:0;max-height:none;margin:0;border-radius:0;object-fit:contain;flex:none}
+select{font:inherit;margin:8px}
+body.expanded #stage{max-width:min(95vw,65vh);width:100%}
+body.expanded #preview{position:fixed;inset:0;z-index:10;overflow:auto;margin:0;border-radius:0}
+button:disabled{opacity:.45}
+a{display:inline-block;padding:12px}
+a[hidden]{display:none}
+button,select{touch-action:manipulation}
+#stage .pane{position:relative;overflow:hidden;flex:none;width:100%;background:#000}
+#stage .pane video{height:100%;width:100%;transform-origin:center}
+.framing input{width:100%}
+.framing label{margin-top:8px}
+#overlayPreview{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
+#overlayControls input[type=text]{width:100%;background:#14171b;color:#eee;border:1px solid #555;padding:8px;border-radius:6px}
+#overlayControls fieldset{border:1px solid #555;border-radius:8px;margin:10px 0}
+#autoSyncStatus{min-height:1.4em}
+.view-tabs{display:flex;gap:8px;margin:12px 0 4px;flex-wrap:wrap}
+.view-tabs button{flex:1;min-width:5.5rem;background:#2a3138;color:#c1c7ce}
+.view-tabs button[aria-selected="true"]{background:#a7c5b0;color:#14221a}
+.view-panel[hidden]{display:none !important}
+#mediaPool{position:absolute;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none}
+#savedList{display:flex;flex-direction:column;gap:12px;margin-top:12px}
+.saved-item{border-top:1px solid #3a424c;padding-top:12px}
+.saved-item:first-child{border-top:0;padding-top:0}
+.saved-item h3{margin:0 0 4px;font-size:17px;font-weight:600;color:#eee}
+.saved-meta{margin:0 0 8px;font-size:13px;color:#c1c7ce}
+.saved-actions{display:flex;flex-wrap:wrap;gap:8px}
+.saved-actions button{margin:0;padding:10px 12px}
+.saved-actions button.danger{background:#5a3030;color:#f0d0d0}
+#savedPreview{max-width:360px;margin:16px auto;aspect-ratio:9/16;object-fit:contain}
+#savedPreview[hidden]{display:none}
+.file-info{margin:0 0 10px;font-size:13px;color:#c1c7ce}
+</style>
+</head>
+<body>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.43-STABLE · REBUILD BUFFERS</div>
+
+<h1>ScopeCam Editor <small>v0.43</small></h1>
+<p>Two cameras. One seamless video. <small style="color:#a7c5b0">(Stable sync: keeps clips in memory, no IndexedDB parking)</small></p>
+
+<nav class="view-tabs" role="tablist" aria-label="App sections">
+  <button type="button" role="tab" id="tabEditor" aria-controls="viewEditor" aria-selected="true">Editor</button>
+  <button type="button" role="tab" id="tabSaved" aria-controls="viewSaved" aria-selected="false">Saved</button>
+  <button type="button" role="tab" id="tabDiagnostics" aria-controls="viewDiagnostics" aria-selected="false">Diagnostics</button>
+</nav>
+
+<div id="mediaPool" aria-hidden="true">
+  <video id="va" controls muted playsinline webkit-playsinline preload="metadata"></video>
+  <video id="vb" controls muted playsinline webkit-playsinline preload="metadata"></video>
+</div>
+
+<div id="viewEditor" class="view-panel" role="tabpanel" aria-labelledby="tabEditor">
+<section>
+  <h2>Vertical video preview</h2>
+  <p>Upload your scope cam and secondary videos. Synchronize them manually or with audio auto-sync, trim the shared range, add optional overlays for title, elapsed time, or other information, preview the vertical collage, then export a split-screen video.</p>
+</section>
+
+<section id="imports">
+  <h2>Import recordings</h2>
+  <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
+  <p id="aInfo" class="file-info" role="status">No file selected.</p>
+  <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
+  <p id="bInfo" class="file-info" role="status">No file selected.</p>
+</section>
+
+<section id="preview">
+  <h2>9:16 preview</h2>
+  <button id="fullPreview">Expand preview</button>
+  <div id="stage"></div>
+  <div>
+    <button id="masterPlay">Play both</button>
+    <button id="masterPause">Pause both</button>
+    <label>Preview audio
+      <select id="audio">
+        <option value="none">Both muted</option>
+        <option value="a">Top only</option>
+        <option value="b">Bottom only</option>
+      </select>
+    </label>
+    <label>Shared timeline <input id="timeline" type="range" min="0" max="0" step="0.01" value="0" disabled style="width:100%"></label>
+
+    <details open>
+      <summary>Automatic synchronization (audio)</summary>
+      <p>Compares the two audio tracks and finds the best alignment. It trims the earlier-starting recording so both begin on the same moment, then resets the export trim range to the shared overlap. iPhone .mov files are handled by demuxing the AAC audio track when the browser cannot decode the container directly.</p>
+      <label>Max search window (seconds)
+        <input id="autoSyncWindow" type="number" min="5" max="90" step="1" value="30">
+      </label>
+      <button id="autoSync">Auto-sync from audio</button>
+      <p id="autoSyncStatus" role="status"></p>
+    </details>
+
+    <details open>
+      <summary>Manual synchronization</summary>
+      <p>Enter the number of seconds to trim off the beginning of either video to align the recordings. Changing either value resets the shared trim range.</p>
+      <label>Trim beginning of Video A (seconds) <input id="offsetA" type="number" min="0" step="0.01" value="0"></label>
+      <label>Trim beginning of Video B (seconds) <input id="offsetB" type="number" min="0" step="0.01" value="0"></label>
+      <button id="applyOffsets">Apply adjustments</button>
+      <button id="resetOffsets">Reset adjustments</button>
+      <p id="offsetStatus" role="status"></p>
+    </details>
+
+    <details open>
+      <summary>Trim export range</summary>
+      <label>Start (seconds) <input id="trimStart" type="number" min="0" step="0.1" value="0" disabled></label>
+      <label>End (seconds) <input id="trimEnd" type="number" min="0" step="0.1" value="0" disabled></label>
+      <button id="markStart">Set start at playhead</button>
+      <button id="markEnd">Set end at playhead</button>
+      <button id="resetTrim">Reset trim</button>
+      <p id="trimInfo"></p>
+    </details>
+
+    <p id="clock">0.0 / 0.0 s</p>
+    <p id="transport" role="status">Choose two videos.</p>
+  </div>
+
+  <label>Layout
+    <select id="layout">
+      <option value="50">50/50</option>
+      <option value="60">60/40</option>
+      <option value="40">40/60</option>
+    </select>
+  </label>
+  <label>Top framing
+    <select id="fitA">
+      <option value="contain">Fit</option>
+      <option value="cover">Fill</option>
+    </select>
+  </label>
+  <label>Bottom framing
+    <select id="fitB">
+      <option value="contain">Fit</option>
+      <option value="cover">Fill</option>
+    </select>
+  </label>
+  <button id="swap">Swap top and bottom</button>
+  <button id="resetFrame">Reset framing</button>
+
+  <div class="framing">
+    <h2>Top framing</h2>
+    <label>Zoom <output id="zoomAVal"></output><input id="zoomA" type="range" min="1" max="3" step="0.05" value="1"></label>
+    <label>Horizontal position <output id="xAVal"></output><input id="xA" type="range" min="-50" max="50" step="1" value="0"></label>
+    <label>Vertical position <output id="yAVal"></output><input id="yA" type="range" min="-50" max="50" step="1" value="0"></label>
+    <h2>Bottom framing</h2>
+    <label>Zoom <output id="zoomBVal"></output><input id="zoomB" type="range" min="1" max="3" step="0.05" value="1"></label>
+    <label>Horizontal position <output id="xBVal"></output><input id="xB" type="range" min="-50" max="50" step="1" value="0"></label>
+    <label>Vertical position <output id="yBVal"></output><input id="yB" type="range" min="-50" max="50" step="1" value="0"></label>
+  </div>
+
+  <details id="overlayControls">
+    <summary>Overlay setup — text, information and timed captions</summary>
+    <label style="background:#35463d;padding:12px;border-radius:8px;font-weight:bold"><input type="checkbox" id="ovOn"> Enable overlays</label>
+    <p id="ovStatus" role="status">Overlays disabled</p>
+    <label>Placement
+      <select id="ovPlace">
+        <option value="divider">Video divider</option>
+        <option value="top">Top</option>
+        <option value="bottom">Bottom</option>
+      </select>
+    </label>
+    <fieldset>
+      <legend>Timed captions</legend>
+      <p>Optional standalone caption at a chosen time on the shared timeline after clip start points.</p>
+      <label>Caption <input type="text" id="captionText" maxlength="100"></label>
+      <label>Start (seconds) <input type="number" id="captionStart" min="0" step="0.1" value="0"></label>
+      <label>End (seconds) <input type="number" id="captionEnd" min="0" step="0.1" value="3"></label>
+      <button type="button" id="captionAdd">Add caption</button>
+      <label><input type="checkbox" id="captionVisible" checked> Show timed captions</label>
+      <label>Caption horizontal position (%) <input id="captionX" type="range" min="0" max="100" value="50"></label>
+      <label>Caption vertical position (%) <input id="captionY" type="range" min="0" max="100" value="97"></label>
+      <button type="button" id="captionReset">Reset caption position</button>
+      <div id="captionList"></div>
+      <p id="captionStatus" role="status"></p>
+    </fieldset>
+    <fieldset>
+      <legend>Title</legend>
+      <label><input type="checkbox" id="ov_title_on" checked> Show title</label>
+      <label>Text <input type="text" id="ov_title_text" maxlength="80" value="Event title"></label>
+    </fieldset>
+    <fieldset>
+      <legend>Subtitle</legend>
+      <label><input type="checkbox" id="ov_subtitle_on" checked> Show subtitle</label>
+      <label>Text <input type="text" id="ov_subtitle_text" maxlength="80" value=""></label>
+    </fieldset>
+    <fieldset>
+      <legend>Field 1</legend>
+      <label><input type="checkbox" id="ov_one_on" checked> Show field 1</label>
+      <label>Label <input type="text" id="ov_one_label" maxlength="24" value="Field 1"></label>
+      <label>Content type
+        <select id="ov_one_type">
+          <option value="static">Static text</option>
+          <option value="elapsed">Elapsed video time</option>
+        </select>
+      </label>
+      <label>Text <input type="text" id="ov_one_text" maxlength="80" value=""></label>
+    </fieldset>
+    <fieldset>
+      <legend>Field 2</legend>
+      <label><input type="checkbox" id="ov_two_on" checked> Show field 2</label>
+      <label>Label <input type="text" id="ov_two_label" maxlength="24" value="Field 2"></label>
+      <label>Content type
+        <select id="ov_two_type">
+          <option value="static">Static text</option>
+          <option value="elapsed">Elapsed video time</option>
+        </select>
+      </label>
+      <label>Text <input type="text" id="ov_two_text" maxlength="80" value=""></label>
+    </fieldset>
+    <fieldset>
+      <legend>Field 3</legend>
+      <label><input type="checkbox" id="ov_three_on" checked> Show field 3</label>
+      <label>Label <input type="text" id="ov_three_label" maxlength="24" value="Field 3"></label>
+      <label>Content type
+        <select id="ov_three_type">
+          <option value="static">Static text</option>
+          <option value="elapsed">Elapsed video time</option>
+        </select>
+      </label>
+      <label>Text <input type="text" id="ov_three_text" maxlength="80" value=""></label>
+    </fieldset>
+    <label>Border color <input type="color" id="ovBorder" value="#16a7ff"></label>
+    <label>Text color <input type="color" id="ovText" value="#ffffff"></label>
+    <label>Background opacity <input type="range" id="ovOpacity" min="0" max="1" step="0.05" value="0.9"></label>
+    <fieldset>
+      <legend>Advanced styling</legend>
+      <label>Font size <input id="ovFont" type="range" min="0.6" max="1.6" step="0.05" value="1"></label>
+      <label>Border thickness <input id="ovStroke" type="range" min="0" max="8" step="1" value="3"></label>
+      <label>Panel width <input id="ovWidth" type="range" min="40" max="96" value="93"></label>
+      <label>Panel height <input id="ovHeight" type="range" min="0.7" max="1.8" step="0.1" value="1"></label>
+      <label>Corner style
+        <select id="ovCorner">
+          <option value="9">Rounded</option>
+          <option value="0">Square</option>
+        </select>
+      </label>
+      <label>Information layout
+        <select id="ovSeparate">
+          <option value="0">Combined</option>
+          <option value="1">Separate panels</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="ovIndependent"> Independent panel positions</label>
+      <label>Title horizontal (%) <input id="ov_title_x" type="range" min="0" max="100" value="50"></label>
+      <label>Title vertical (%) <input id="ov_title_y" type="range" min="0" max="100" value="42"></label>
+      <label>Fields horizontal (%) <input id="ov_fields_x" type="range" min="0" max="100" value="50"></label>
+      <label>Fields vertical (%) <input id="ov_fields_y" type="range" min="0" max="100" value="50"></label>
+      <label>Subtitle horizontal (%) <input id="ov_subtitle_x" type="range" min="0" max="100" value="50"></label>
+      <label>Subtitle vertical (%) <input id="ov_subtitle_y" type="range" min="0" max="100" value="58"></label>
+      <button id="ovReset" type="button">Reset overlay styling</button>
+    </fieldset>
+  </details>
+</section>
+
+<section>
+  <h2>Export vertical video</h2>
+  <p>Experimental real-time export. Keep this page visible. Output format depends on browser support.</p>
+  <label>Export resolution
+    <select id="resolution">
+      <option value="1080">1080 × 1920</option>
+      <option value="720">720 × 1280</option>
+    </select>
+  </label>
+  <p id="estimate"></p>
+  <button id="export">Export 9:16 video</button>
+  <button id="cancelExport" disabled>Cancel</button>
+  <progress id="exportProgress" max="1" value="0" style="width:100%"></progress>
+  <p id="exportStatus" role="status"></p>
+  <a id="downloadExport" hidden style="color:#a7c5b0">Download file</a>
+  <button id="saveToLibrary" type="button" hidden>Save to library</button>
+</section>
+</div>
+
+<div id="viewSaved" class="view-panel" role="tabpanel" aria-labelledby="tabSaved" hidden>
+<section>
+  <h2>Saved exports</h2>
+  <p>Videos you export can be kept in this browser’s ScopeCam library. They stay on this device only and are not uploaded. Open one to preview, download a copy, rename, or delete it.</p>
+  <p id="savedStatus" role="status"></p>
+  <video id="savedPreview" controls playsinline webkit-playsinline hidden></video>
+  <div id="savedList"></div>
+</section>
+</div>
+
+<div id="viewDiagnostics" class="view-panel" role="tabpanel" aria-labelledby="tabDiagnostics" hidden>
+<section>
+  <h2>Video A diagnostics</h2>
+  <p>Playback and decode details for the imported Video A file. Use the Editor tab for the split-screen preview.</p>
+  <button id="pa">Test playback A</button>
+  <pre id="da" aria-live="polite">No file selected.</pre>
+</section>
+
+<section>
+  <h2>Video B diagnostics</h2>
+  <p>Playback and decode details for the imported Video B file. Use the Editor tab for the split-screen preview.</p>
+  <button id="pb">Test playback B</button>
+  <pre id="db" aria-live="polite">No file selected.</pre>
+</section>
+
+<section>
+  <h2>Diagnostic report</h2>
+  <button id="report">Copy report</button>
+  <button id="save">Save report</button>
+  <p id="status" role="status"></p>
+</section>
+</div>
+
+<script>
+let offsetA = 0, offsetB = 0;
+const $ = id => document.getElementById(id);
+const states = {};
+const errorNames = {
+  1: 'Playback aborted',
+  2: 'Media read/network error',
+  3: 'Media decoding error',
+  4: 'Unsupported source or codec'
+};
+
+function formatBytes(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+
+function updateFileInfo(id, extra) {
+  const s = states[id];
+  const info = $(id + 'Info');
+  if (!info) return;
+  if (extra) {
+    info.textContent = extra;
+    return;
+  }
+  if (!s?.file) {
+    info.textContent = 'No file selected.';
+    return;
+  }
+  const dur = clipDuration(id);
+  const ready = Number.isFinite(dur);
+  info.textContent = `Loaded: ${s.file.name} · ${formatBytes(s.file.size)}` +
+    (ready ? ` · ${dur.toFixed(1)} s` : ' · loading preview…') +
+    ' · ready for auto-sync';
+}
+
+function readBlobAsArrayBuffer(blob, onProgress) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+    reader.onprogress = e => {
+      if (!onProgress || !e.lengthComputable || !e.total) return;
+      onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+    };
+    reader.onload = () => resolve(reader.result);
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+/**
+ * Programmatic input.files writes fire `change` on iOS Safari — often AFTER
+ * microtasks. Hold a generation token across macrotasks so those echoes never
+ * restart import / wipe the sibling clip.
+ */
+const reflectingInputs = new Map(); // id -> generation
+let suppressFileChanges = 0;
+
+function beginSuppressFileChanges() {
+  suppressFileChanges++;
+  return () => {
+    suppressFileChanges = Math.max(0, suppressFileChanges - 1);
+  };
+}
+
+function isFileChangeIgnored(id) {
+  return suppressFileChanges > 0 || reflectingInputs.has(id);
+}
+
+/**
+ * Intentionally a no-op. Writing input.files on iOS Safari fires late `change`
+ * events that re-enter import and wipe the sibling clip. Session state + the
+ * status line below the picker are the source of truth.
+ */
+function reflectFileInInput() {
+  /* no-op on purpose */
+}
+
+function previewHealthy(v) {
+  return !!(
+    v &&
+    !v.error &&
+    v.currentSrc &&
+    Number.isFinite(v.duration) &&
+    v.readyState >= 1
+  );
+}
+
+function rememberClipMeta(id) {
+  const s = states[id];
+  const v = $('v' + id);
+  if (!s || !v) return;
+  if (Number.isFinite(v.duration) && v.duration > 0) s.duration = v.duration;
+  if (v.videoWidth) s.videoWidth = v.videoWidth;
+  if (v.videoHeight) s.videoHeight = v.videoHeight;
+}
+
+function clipDuration(id) {
+  const v = $('v' + id);
+  if (v && Number.isFinite(v.duration) && v.duration > 0) return v.duration;
+  const cached = states[id]?.duration;
+  return Number.isFinite(cached) && cached > 0 ? cached : NaN;
+}
+
+/**
+ * Remount preview from the durable in-memory File with a NEW object URL.
+ * Critical for iPhone: never blank the element first (removeAttribute/load).
+ * Assign the new URL, wait for metadata, then revoke the old URL.
+ */
+async function forceRemountPreview(id) {
+  const s = states[id];
+  const v = $('v' + id);
+  if (!s?.file) return false;
+  const endSuppress = beginSuppressFileChanges();
+  const resumeAt = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+  const oldUrl = s.url;
+  try {
+    try { v.pause(); } catch (e) {}
+    const newUrl = URL.createObjectURL(s.file);
+    s.url = newUrl;
+    v.src = newUrl;
+    try {
+      await waitForMediaMetadata(v);
+      rememberClipMeta(id);
+      if (resumeAt > 0.05 && Number.isFinite(v.duration) && resumeAt < v.duration) {
+        try { v.currentTime = resumeAt; } catch (e) {}
+      }
+      if (oldUrl && oldUrl !== newUrl) {
+        try { URL.revokeObjectURL(oldUrl); } catch (e) {}
+      }
+      updateFileInfo(id);
+      return previewHealthy(v);
+    } catch (e) {
+      // Roll back to previous URL if the new one failed.
+      if (oldUrl) {
+        s.url = oldUrl;
+        try { v.src = oldUrl; } catch (err) {}
+      }
+      try { URL.revokeObjectURL(newUrl); } catch (err) {}
+      updateFileInfo(id);
+      return previewHealthy(v);
+    }
+  } finally {
+    endSuppress();
+  }
+}
+
+async function ensurePreviewHealthy(id) {
+  const s = states[id];
+  const v = $('v' + id);
+  if (!s?.file) return false;
+  if (previewHealthy(v)) {
+    rememberClipMeta(id);
+    return true;
+  }
+  return forceRemountPreview(id);
+}
+
+/** After importing one clip, repair the other if WebKit emptied it under memory pressure. */
+async function repairSiblingPreviews(exceptId) {
+  const endSuppress = beginSuppressFileChanges();
+  try {
+    for (const id of ['a', 'b']) {
+      if (id === exceptId) continue;
+      if (!states[id]?.file) continue;
+      await ensurePreviewHealthy(id);
+    }
+  } finally {
+    endSuppress();
+  }
+}
+
+/**
+ * Import path: FileReader-copy picker bytes once into memory, then attach a single
+ * File/Blob preview URL. Never use picker.slice() (that stays tied to the input on
+ * iPhone and dies when the other file is chosen). Keep only buffer + one File —
+ * not a third full-byte Blob copy. Never touch the other clip’s state.
+ */
+
+const SESSION_DB = 'scopecam-session';
+const SESSION_STORE = 'clips';
+const SESSION_FLAG = 'scopecam-session-active';
+
+function openSessionDb() {
+  return new Promise((resolve, reject) => {
+    // v2 clears older large-blob session rows that caused bogus “restored after reload” states.
+    const req = indexedDB.open(SESSION_DB, 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (db.objectStoreNames.contains(SESSION_STORE)) db.deleteObjectStore(SESSION_STORE);
+      db.createObjectStore(SESSION_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+  });
+}
+
+async function persistClip(id) {
+  const s = states[id];
+  if (!s?.file) return;
+  // Safari can invalidate live large Blobs when they are written to IndexedDB.
+  // Do not set SESSION_FLAG here — nothing durable was saved for large clips.
+  if ((s.file.size || 0) > 48 * 1048576) {
+    return;
+  }
+  try {
+    const db = await openSessionDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SESSION_STORE, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.objectStore(SESSION_STORE).put({
+        id,
+        name: s.file.name || (id === 'a' ? 'videoA' : 'videoB'),
+        type: s.file.type || 'video/mp4',
+        size: s.file.size || 0,
+        duration: s.duration,
+        blob: s.file,
+        savedAt: Date.now()
+      }, id);
+    });
+    sessionStorage.setItem(SESSION_FLAG, '1');
+  } catch (e) {
+    console.warn('persistClip failed', id, e);
+  }
+}
+
+async function clearPersistedClip(id) {
+  try {
+    const db = await openSessionDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SESSION_STORE, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.objectStore(SESSION_STORE).delete(id);
+    });
+  } catch (e) {}
+}
+
+async function restoreClipFromSession(id) {
+  const db = await openSessionDb();
+  const row = await new Promise((resolve, reject) => {
+    const tx = db.transaction(SESSION_STORE, 'readonly');
+    const req = tx.objectStore(SESSION_STORE).get(id);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+  if (!row || !row.blob) return false;
+  const s = states[id];
+  const v = $('v' + id);
+  const blob = row.blob;
+  blob.name = row.name || blob.name || ('video' + id.toUpperCase() + '.mp4');
+  s.file = blob;
+  // Keep only the Blob at rest — materialize ArrayBuffer one clip at a time during sync.
+  s.buffer = null;
+  s.bufferPromise = null;
+  s.duration = Number.isFinite(row.duration) ? row.duration : NaN;
+  s.events = [];
+  s.played = false;
+  if (s.url) { try { URL.revokeObjectURL(s.url); } catch (e) {} }
+  s.url = URL.createObjectURL(blob);
+  v.src = s.url;
+  try {
+    await waitForMediaMetadata(v);
+    rememberClipMeta(id);
+  } catch (e) {}
+  updateFileInfo(id);
+  return true;
+}
+
+async function maybeRestoreSession() {
+  if (sessionStorage.getItem(SESSION_FLAG) !== '1') return;
+  if (states.a.file || states.b.file) return;
+  const status = $('autoSyncStatus');
+  if (status) status.textContent = 'Checking for a saved session…';
+  let ok = false;
+  try {
+    ok = (await restoreClipFromSession('a')) || ok;
+    ok = (await restoreClipFromSession('b')) || ok;
+    layout();
+    if (status) {
+      if (ok) {
+        status.textContent = 'Safari reloaded (usually low memory). Clips came back, but re-import if Auto-sync says buffers are missing.';
+      } else {
+        sessionStorage.removeItem(SESSION_FLAG);
+        status.textContent = 'Safari reloaded (usually low memory). Please import both videos again, then Auto-sync.';
+      }
+    }
+  } catch (e) {
+    sessionStorage.removeItem(SESSION_FLAG);
+    if (status) status.textContent = 'Please import both videos again (' + (e.message || e) + ').';
+  }
+}
+
+/** Free decoder memory without destroying blob URLs (iPhone Auto-sync). */
+function detachPreviewDecoders() {
+  for (const id of ['a', 'b']) {
+    const v = $('v' + id);
+    const s = states[id];
+    if (!s?.url) continue;
+    try { v.pause(); } catch (e) {}
+    s.heldUrl = s.url;
+    v.removeAttribute('src');
+    try { v.load(); } catch (e) {}
+  }
+}
+
+async function reattachPreviewDecoders() {
+  for (const id of ['a', 'b']) {
+    const v = $('v' + id);
+    const s = states[id];
+    const url = s?.url || s?.heldUrl;
+    if (!url || !s?.file) continue;
+    s.url = url;
+    v.src = url;
+    try {
+      await waitForMediaMetadata(v);
+      rememberClipMeta(id);
+    } catch (e) {
+      await forceRemountPreview(id);
+    }
+    s.heldUrl = null;
+    updateFileInfo(id);
+  }
+  layout();
+}
+
+async function loadImportFromPicker(id, picked) {
+  const s = states[id];
+  const v = $('v' + id);
+  const name = picked.name || 'video.mp4';
+  const type = picked.type || 'video/mp4';
+  const size = picked.size || 0;
+  const endSuppress = beginSuppressFileChanges();
+
+  try {
+    v.pause();
+    if (s.url) {
+      try { URL.revokeObjectURL(s.url); } catch (e) {}
+      s.url = null;
+    }
+    v.removeAttribute('src');
+    try { v.load(); } catch (e) {}
+
+    // Clear ONLY this clip — never the sibling.
+    s.file = null;
+    s.buffer = null;
+    s.bufferPromise = null;
+    s.duration = NaN;
+    s.videoWidth = 0;
+    s.videoHeight = 0;
+    s.events = [];
+    s.played = false;
+    // Real new import for this slot — reset shared sync points once.
+    offsetA = offsetB = 0;
+    $('offsetA').value = 0;
+    $('offsetB').value = 0;
+    $('offsetStatus').textContent = 'Start points reset.';
+    updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… 0%`);
+
+    const ab = await readBlobAsArrayBuffer(picked, pct => {
+      updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… ${pct}%`);
+    });
+
+    // Keep both Blob (for <video>) and ArrayBuffer (for Auto-sync). Safari's
+    // blob.arrayBuffer() on ~300MB MOVs throws NotFoundError.
+    const memBlob = new Blob([ab], { type });
+    memBlob.name = name;
+    s.file = memBlob;
+    s.buffer = ab;
+    s.bufferPromise = Promise.resolve(ab);
+    s.url = URL.createObjectURL(memBlob);
+    v.src = s.url;
+    updateFileInfo(id, `Importing “${name}”… loading preview`);
+    try {
+      await waitForMediaMetadata(v);
+      rememberClipMeta(id);
+    } catch (e) {
+      updateFileInfo(id, `Loaded “${name}” (${formatBytes(size)}) — preview metadata unavailable (${e.message || e}). Auto-sync may still work.`);
+      await repairSiblingPreviews(id);
+      persistClip(id);
+      return;
+    }
+    layout();
+    updateFileInfo(id);
+    await repairSiblingPreviews(id);
+    await ensurePreviewHealthy(id);
+    layout();
+    updateFileInfo(id);
+    persistClip(id);
+  } finally {
+    endSuppress();
+  }
+}
+
+/** Return the import-time master buffer (no full-file slice — that OOMs iPhone). */
+async function getWorkingArrayBuffer(fileState, onStatus) {
+  const name = (fileState && fileState.file && fileState.file.name) || 'video';
+  if (!fileState || (!fileState.file && !fileState.buffer)) {
+    throw new Error('Missing clip “' + name + '”. Re-import and wait until ready for auto-sync.');
+  }
+  if (fileState.buffer && typeof fileState.buffer.byteLength === 'number' && fileState.buffer.byteLength > 0) {
+    if (onStatus) onStatus('Preparing “' + name + '” for audio analysis…');
+    return fileState.buffer;
+  }
+  if (onStatus) onStatus('Reading “' + name + '” for audio analysis…');
+  try {
+    const ab = await readBlobAsArrayBuffer(fileState.file);
+    fileState.buffer = ab;
+    fileState.bufferPromise = Promise.resolve(ab);
+    return ab;
+  } catch (e) {
+    throw new Error(
+      'Could not read “' + name + '” (' + ((e && e.message) || e) + '). Re-import the clip.'
+    );
+  }
+}
+
+async function getCachedArrayBuffer(fileState, onStatus) {
+  return getWorkingArrayBuffer(fileState, onStatus);
+}
+
+/** Rebuild import ArrayBuffer from the in-memory Blob if it was dropped (e.g. after reload). */
+async function ensureImportBuffer(id, onStatus) {
+  const s = states[id];
+  if (s?.buffer && s.buffer.byteLength) return s.buffer;
+  if (!s?.file) throw new Error('Video ' + id.toUpperCase() + ' is not loaded.');
+  if (onStatus) onStatus('Rebuilding memory buffer for Video ' + id.toUpperCase() + '…');
+  const ab = await readBlobAsArrayBuffer(s.file, pct => {
+    if (onStatus) onStatus('Rebuilding Video ' + id.toUpperCase() + '… ' + pct + '%');
+  });
+  s.buffer = ab;
+  s.bufferPromise = Promise.resolve(ab);
+  updateFileInfo(id);
+  return ab;
+}
+
+async function ensureBothImportBuffers(onStatus) {
+  // Rebuild one at a time; free the other buffer while reading to limit peak memory.
+  for (const id of ['a', 'b']) {
+    if (states[id]?.buffer?.byteLength) continue;
+    const other = id === 'a' ? 'b' : 'a';
+    const saved = states[other].buffer;
+    states[other].buffer = null;
+    states[other].bufferPromise = null;
+    await yieldToBrowser(40);
+    try {
+      await ensureImportBuffer(id, onStatus);
+    } finally {
+      if (saved && saved.byteLength) {
+        states[other].buffer = saved;
+        states[other].bufferPromise = Promise.resolve(saved);
+      }
+    }
+    await yieldToBrowser(80);
+  }
+}
+
+function yieldToBrowser(ms = 40) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/** Move a clip out of JS heap into IDB so the other clip can be analyzed safely. */
+async function parkClipInIdb(id) {
+  const s = states[id];
+  if (!s?.file) return;
+  await persistClip(id);
+  const v = $('v' + id);
+  try { v.pause(); } catch (e) {}
+  v.removeAttribute('src');
+  try { v.load(); } catch (e) {}
+  if (s.url) {
+    try { URL.revokeObjectURL(s.url); } catch (e) {}
+  }
+  s.url = null;
+  s.heldUrl = null;
+  s.file = null;
+  s.buffer = null;
+  s.bufferPromise = null;
+  updateFileInfo(id, 'Parked in local backup while analyzing the other clip…');
+  await yieldToBrowser(60);
+}
+
+async function unparkClipFromIdb(id) {
+  const ok = await restoreClipFromSession(id);
+  if (!ok) throw new Error('Could not restore Video ' + id.toUpperCase() + ' from local backup.');
+  updateFileInfo(id);
+  return ok;
+}
+
+for (const id of ['a', 'b']) {
+  const v = $('v' + id), d = $('d' + id);
+  const s = states[id] = {
+    id,
+    file: null, url: null, events: [], played: false,
+    buffer: null, bufferPromise: null,
+    duration: NaN, videoWidth: 0, videoHeight: 0,
+    importing: false
+  };
+
+  function render() {
+    if (!s.file) return;
+    d.textContent = [
+      `File: ${s.file.name}`,
+      `Size: ${(s.file.size / 1048576).toFixed(2)} MB`,
+      `Reported MIME: ${s.file.type || 'unknown'}`,
+      `Duration: ${Number.isFinite(v.duration) ? v.duration.toFixed(2) + ' s' : 'unknown'}`,
+      `Dimensions: ${v.videoWidth || '?'} × ${v.videoHeight || '?'}`,
+      `Ready state: ${v.readyState}; network state: ${v.networkState}`,
+      `Playback confirmed: ${s.played ? 'yes' : 'not yet'}`,
+      `Error: ${v.error ? (errorNames[v.error.code] || v.error.code) + ' ' + (v.error.message || '') : 'none reported'}`,
+      'Recent events: ' + s.events.slice(-40).join(', ')
+    ].join('\n');
+    if (!s.importing) updateFileInfo(id);
+  }
+
+  function log(t) {
+    s.events.push(new Date().toISOString().slice(11, 23) + ' ' + t + ' [paused=' + v.paused + ', muted=' + v.muted + ']');
+    render();
+  }
+
+  for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'pause', 'waiting', 'stalled', 'error', 'ended', 'seeking', 'seeked', 'volumechange', 'suspend', 'emptied']) {
+    v.addEventListener(event, () => log(event));
+  }
+  v.addEventListener('timeupdate', () => {
+    if (!s.played && v.currentTime > 0 && !v.paused) {
+      s.played = true;
+      log('playback advanced');
+    }
+  });
+  $(id).addEventListener('change', async () => {
+    // Programmatic DataTransfer assignment on iOS fires change late — never re-import.
+    if (isFileChangeIgnored(id)) return;
+    const f = $(id).files[0];
+    // Empty change (picker cleared / iOS echo): keep session state; do not bounce reflect
+    // (reflect → change loops were wiping the other clip).
+    if (!f) return;
+    if (s.importing) return;
+    // Same session clip echo — ignore even while url is briefly null during remount.
+    if (s.file && (f === s.file || (s.file.name === f.name && s.file.size === f.size))) {
+      return;
+    }
+    s.importing = true;
+    $(id).disabled = true;
+    try {
+      await loadImportFromPicker(id, f);
+      log('file imported into memory');
+    } catch (e) {
+      updateFileInfo(id, 'Import failed: ' + (e.message || e));
+      log('import failed: ' + (e.message || e));
+      await repairSiblingPreviews(id);
+    } finally {
+      s.importing = false;
+      $(id).disabled = false;
+    }
+  });
+  $('p' + id).onclick = async () => {
+    if (!s.file) return;
+    try {
+      await ensurePreviewHealthy(id);
+      await v.play();
+      log('play request accepted');
+    } catch (e) {
+      log('play rejected: ' + e.name + ' ' + e.message);
+    }
+  };
+}
+
+let lastAutoSyncResult = '';
+
+function clipDiag(id) {
+  const s = states[id] || {};
+  const v = $('v' + id);
+  return [
+    `id=${id}`,
+    `file=${s.file ? (s.file.name + ' / ' + s.file.size + 'b / ' + (s.file.type || 'unknown')) : 'null'}`,
+    `buffer=${s.buffer ? s.buffer.byteLength + 'b' : 'null'}`,
+    `url=${s.url ? 'set' : 'null'}`,
+    `importing=${!!s.importing}`,
+    `cachedDuration=${Number.isFinite(s.duration) ? s.duration : 'na'}`,
+    `video.duration=${v && Number.isFinite(v.duration) ? v.duration : 'na'}`,
+    `video.readyState=${v ? v.readyState : 'na'}`,
+    `video.networkState=${v ? v.networkState : 'na'}`,
+    `video.currentSrc=${v && v.currentSrc ? 'set' : 'empty'}`,
+    `video.error=${v && v.error ? ((errorNames[v.error.code] || v.error.code) + ' ' + (v.error.message || '')) : 'none'}`,
+    `previewHealthy=${previewHealthy(v)}`,
+    `aInfo=${$('aInfo') && id === 'a' ? $('aInfo').textContent : ''}${id === 'b' ? ($('bInfo') ? $('bInfo').textContent : '') : ''}`
+  ].join('\n');
+}
+
+function report() {
+  return [
+    'ScopeCam Editor v0.43 diagnostic',
+    navigator.userAgent,
+    'Audio mode: ' + $('audio').value,
+    'Swapped: ' + swapped,
+    'Framing: ' + JSON.stringify([framing(0), framing(1)]),
+    'Clip starts: ' + offsetA + ' / ' + offsetB,
+    'Trim range: ' + trimRange().join(' – '),
+    'Shared duration(): ' + duration(),
+    'Overlay enabled: ' + $('ovOn').checked,
+    'Auto-sync status UI: ' + $('autoSyncStatus').textContent,
+    'Auto-sync last result: ' + (lastAutoSyncResult || sessionStorage.getItem('scopecam-last-autosync') || '(none)'),
+    'Session flag: ' + (sessionStorage.getItem(SESSION_FLAG) || '(none)'),
+    'Export: ' + $('exportStatus').textContent,
+    'Transport: ' + $('transport').textContent,
+    'Video A state',
+    clipDiag('a'),
+    'Video B state',
+    clipDiag('b'),
+    'Video A diagnostics panel',
+    $('da').textContent,
+    'Video B diagnostics panel',
+    $('db').textContent
+  ].join('\n\n');
+}
+
+$('report').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(report());
+    $('status').textContent = 'Report copied.';
+  } catch (e) {
+    $('status').textContent = 'Clipboard unavailable. Use Save report.';
+  }
+};
+$('save').onclick = () => {
+  const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
+  const a = document.createElement('a');
+  a.href = u;
+  a.download = 'ScopeCamEditor-v0.43-diagnostics.txt';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(u), 30000);
+};
+
+/* ---------- Saved exports library (IndexedDB, this browser only) ---------- */
+const LIBRARY_DB = 'scopecam-library';
+const LIBRARY_STORE = 'exports';
+let libraryDbPromise = null;
+let lastExportBlob = null;
+let lastExportMeta = null;
+let savedPreviewUrl = null;
+
+function openLibraryDb() {
+  if (libraryDbPromise) return libraryDbPromise;
+  libraryDbPromise = new Promise((resolve, reject) => {
+    if (!window.indexedDB) {
+      reject(new Error('This browser does not support IndexedDB storage.'));
+      return;
+    }
+    const req = indexedDB.open(LIBRARY_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(LIBRARY_STORE)) {
+        const store = db.createObjectStore(LIBRARY_STORE, { keyPath: 'id' });
+        store.createIndex('createdAt', 'createdAt');
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Could not open saved-video library.'));
+  });
+  libraryDbPromise.catch(() => { libraryDbPromise = null; });
+  return libraryDbPromise;
+}
+
+function libraryRequest(fn) {
+  return openLibraryDb().then(db => new Promise((resolve, reject) => {
+    let req;
+    try {
+      req = fn(db);
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Library request failed.'));
+  }));
+}
+
+function listSavedExports() {
+  return openLibraryDb().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction(LIBRARY_STORE, 'readonly');
+    const store = tx.objectStore(LIBRARY_STORE);
+    const req = store.index('createdAt').getAll();
+    req.onsuccess = () => {
+      const rows = req.result || [];
+      rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      resolve(rows);
+    };
+    req.onerror = () => reject(req.error || new Error('Could not list saved exports.'));
+  }));
+}
+
+function getSavedExport(id) {
+  return libraryRequest(db => db.transaction(LIBRARY_STORE, 'readonly').objectStore(LIBRARY_STORE).get(id));
+}
+
+function deleteSavedExport(id) {
+  return libraryRequest(db => db.transaction(LIBRARY_STORE, 'readwrite').objectStore(LIBRARY_STORE).delete(id));
+}
+
+function renameSavedExport(id, name) {
+  return openLibraryDb().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction(LIBRARY_STORE, 'readwrite');
+    const store = tx.objectStore(LIBRARY_STORE);
+    const getReq = store.get(id);
+    getReq.onsuccess = () => {
+      const row = getReq.result;
+      if (!row) {
+        reject(new Error('Saved video not found.'));
+        return;
+      }
+      row.name = name;
+      const putReq = store.put(row);
+      putReq.onsuccess = () => resolve(row);
+      putReq.onerror = () => reject(putReq.error || new Error('Rename failed.'));
+    };
+    getReq.onerror = () => reject(getReq.error || new Error('Could not load saved video.'));
+  }));
+}
+
+function extensionForMime(mime) {
+  if ((mime || '').includes('mp4')) return 'mp4';
+  if ((mime || '').includes('webm')) return 'webm';
+  return 'video';
+}
+
+function defaultExportName(mime) {
+  const title = ($('ov_title_text')?.value || '').trim();
+  const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const base = title || 'ScopeCam export';
+  return `${base} (${stamp}).${extensionForMime(mime)}`;
+}
+
+async function saveExportToLibrary(blob, meta = {}) {
+  const id = (crypto.randomUUID && crypto.randomUUID()) ||
+    ('exp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8));
+  const record = {
+    id,
+    name: meta.name || defaultExportName(blob.type),
+    createdAt: Date.now(),
+    mimeType: blob.type || meta.mimeType || 'video/webm',
+    size: blob.size,
+    width: meta.width || null,
+    height: meta.height || null,
+    blob
+  };
+  await libraryRequest(db => db.transaction(LIBRARY_STORE, 'readwrite').objectStore(LIBRARY_STORE).put(record));
+  return record;
+}
+
+function formatSavedWhen(ts) {
+  try {
+    return new Date(ts).toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric',
+      hour: 'numeric', minute: '2-digit'
+    });
+  } catch (e) {
+    return String(ts);
+  }
+}
+
+function clearSavedPreview() {
+  const video = $('savedPreview');
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  video.hidden = true;
+  if (savedPreviewUrl) {
+    URL.revokeObjectURL(savedPreviewUrl);
+    savedPreviewUrl = null;
+  }
+}
+
+async function playSavedExport(id) {
+  const row = await getSavedExport(id);
+  if (!row || !row.blob) throw new Error('Saved video not found.');
+  clearSavedPreview();
+  savedPreviewUrl = URL.createObjectURL(row.blob);
+  const video = $('savedPreview');
+  video.src = savedPreviewUrl;
+  video.hidden = false;
+  $('savedStatus').textContent = 'Playing: ' + row.name;
+  try {
+    await video.play();
+  } catch (e) {
+    // Autoplay may be blocked; controls remain available.
+  }
+}
+
+async function downloadSavedExport(id) {
+  const row = await getSavedExport(id);
+  if (!row || !row.blob) throw new Error('Saved video not found.');
+  const url = URL.createObjectURL(row.blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = row.name || ('ScopeCam-export.' + extensionForMime(row.mimeType));
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+async function refreshSavedList() {
+  const list = $('savedList');
+  const status = $('savedStatus');
+  try {
+    const rows = await listSavedExports();
+    list.textContent = '';
+    if (!rows.length) {
+      status.textContent = 'No saved exports yet. Export a video from the Editor tab to add one.';
+      clearSavedPreview();
+      return;
+    }
+    if (!status.textContent.startsWith('Playing:')) {
+      status.textContent = rows.length + ' saved export' + (rows.length === 1 ? '' : 's') + ' in this browser.';
+    }
+    for (const row of rows) {
+      const item = document.createElement('article');
+      item.className = 'saved-item';
+      item.dataset.id = row.id;
+      const title = document.createElement('h3');
+      title.textContent = row.name || 'Untitled export';
+      const meta = document.createElement('p');
+      meta.className = 'saved-meta';
+      const res = row.width && row.height ? ` · ${row.width}×${row.height}` : '';
+      meta.textContent = `${formatSavedWhen(row.createdAt)} · ${formatBytes(row.size)}${res}`;
+      const actions = document.createElement('div');
+      actions.className = 'saved-actions';
+      const mkBtn = (label, cls) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        if (cls) b.className = cls;
+        return b;
+      };
+      const playBtn = mkBtn('Play');
+      const dlBtn = mkBtn('Download');
+      const renameBtn = mkBtn('Rename');
+      const delBtn = mkBtn('Delete', 'danger');
+      playBtn.onclick = async () => {
+        try { await playSavedExport(row.id); }
+        catch (e) { status.textContent = 'Play failed: ' + (e.message || e); }
+      };
+      dlBtn.onclick = async () => {
+        try {
+          await downloadSavedExport(row.id);
+          status.textContent = 'Download started for “' + row.name + '”.';
+        } catch (e) { status.textContent = 'Download failed: ' + (e.message || e); }
+      };
+      renameBtn.onclick = async () => {
+        const next = prompt('Rename saved export', row.name || '');
+        if (next == null) return;
+        const name = next.trim();
+        if (!name) return;
+        try {
+          await renameSavedExport(row.id, name);
+          await refreshSavedList();
+          status.textContent = 'Renamed to “' + name + '”.';
+        } catch (e) { status.textContent = 'Rename failed: ' + (e.message || e); }
+      };
+      delBtn.onclick = async () => {
+        if (!confirm('Delete “' + (row.name || 'this export') + '” from the library?')) return;
+        try {
+          await deleteSavedExport(row.id);
+          if (savedPreviewUrl) clearSavedPreview();
+          await refreshSavedList();
+          status.textContent = 'Deleted “' + (row.name || 'export') + '”.';
+        } catch (e) { status.textContent = 'Delete failed: ' + (e.message || e); }
+      };
+      actions.append(playBtn, dlBtn, renameBtn, delBtn);
+      item.append(title, meta, actions);
+      list.append(item);
+    }
+  } catch (e) {
+    list.textContent = '';
+    status.textContent = 'Could not open saved library: ' + (e.message || e);
+  }
+}
+
+async function handleSaveToLibrary() {
+  const status = $('exportStatus');
+  const btn = $('saveToLibrary');
+  if (!lastExportBlob) {
+    status.textContent = 'Export a video first, then save it to the library.';
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const record = await saveExportToLibrary(lastExportBlob, lastExportMeta || {});
+    status.textContent = 'Saved to library: “' + record.name + '”. Open the Saved tab to play or download it.';
+    btn.hidden = true;
+    await refreshSavedList();
+  } catch (e) {
+    const msg = e && e.name === 'QuotaExceededError'
+      ? 'Not enough browser storage for this video. Download the file, or delete older Saved exports.'
+      : ('Save to library failed: ' + (e.message || e));
+    status.textContent = msg;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('saveToLibrary').onclick = () => { handleSaveToLibrary(); };
+
+function setAppView(view) {
+  const editor = view === 'editor';
+  const saved = view === 'saved';
+  const diagnostics = view === 'diagnostics';
+  $('viewEditor').hidden = !editor;
+  $('viewSaved').hidden = !saved;
+  $('viewDiagnostics').hidden = !diagnostics;
+  $('tabEditor').setAttribute('aria-selected', editor ? 'true' : 'false');
+  $('tabSaved').setAttribute('aria-selected', saved ? 'true' : 'false');
+  $('tabDiagnostics').setAttribute('aria-selected', diagnostics ? 'true' : 'false');
+  if (!editor && document.body.classList.contains('expanded')) {
+    document.body.classList.remove('expanded');
+    $('fullPreview').textContent = 'Expand preview';
+  }
+  if (editor) layout();
+  if (saved) refreshSavedList();
+  if (!saved) clearSavedPreview();
+}
+$('tabEditor').onclick = () => setAppView('editor');
+$('tabSaved').onclick = () => setAppView('saved');
+$('tabDiagnostics').onclick = () => setAppView('diagnostics');
+refreshSavedList().catch(() => {});
+
+const stage = $('stage');
+const va = $('va'), vb = $('vb');
+const panes = [document.createElement('div'), document.createElement('div')];
+panes.forEach(p => {
+  p.className = 'pane';
+  stage.append(p);
+});
+let swapped = false;
+
+function ordered() {
+  return swapped ? [vb, va] : [va, vb];
+}
+function framing(i) {
+  const k = i === 0 ? 'A' : 'B';
+  return {
+    fit: $('fit' + k).value,
+    z: Number($('zoom' + k).value),
+    x: Number($('x' + k).value),
+    y: Number($('y' + k).value)
+  };
+}
+function layout() {
+  const n = Number($('layout').value);
+  ordered().forEach((v, i) => {
+    const p = panes[i], f = framing(i);
+    if (v.parentNode !== p) p.append(v);
+    p.style.height = (i === 0 ? n : 100 - n) + '%';
+    v.style.height = '100%';
+    v.style.objectFit = f.fit;
+    v.style.transform = `translate(${f.x}%,${f.y}%) scale(${f.z})`;
+    const k = i === 0 ? 'A' : 'B';
+    $('zoom' + k + 'Val').textContent = f.z.toFixed(2) + '×';
+    $('x' + k + 'Val').textContent = f.x + '%';
+    $('y' + k + 'Val').textContent = f.y + '%';
+  });
+}
+for (const id of ['layout', 'fitA', 'fitB', 'zoomA', 'zoomB', 'xA', 'xB', 'yA', 'yB']) {
+  $(id).addEventListener('input', layout);
+}
+layout();
+$('swap').onclick = () => {
+  va.pause();
+  vb.pause();
+  swapped = !swapped;
+  layout();
+  audioMode();
+};
+$('resetFrame').onclick = () => {
+  for (const k of ['A', 'B']) {
+    $('zoom' + k).value = 1;
+    $('x' + k).value = 0;
+    $('y' + k).value = 0;
+    $('fit' + k).value = 'contain';
+  }
+  layout();
+};
+
+const overlayPreview = document.createElement('canvas');
+overlayPreview.id = 'overlayPreview';
+overlayPreview.width = 540;
+overlayPreview.height = 960;
+stage.append(overlayPreview);
+const captions = [];
+
+/** Format elapsed time as SS:th (seconds : tenths+hundredths). */
+function formatElapsed(seconds) {
+  const safe = Math.max(0, seconds);
+  const whole = Math.floor(safe);
+  const hundredths = Math.floor((safe - whole) * 100 + 1e-9);
+  return String(whole).padStart(2, '0') + ':' + String(hundredths).padStart(2, '0');
+}
+
+function overlaySettings() {
+  const get = k => ({
+    on: $('ov_' + k + '_on').checked,
+    text: $('ov_' + k + '_text').value,
+    label: $('ov_' + k + '_label')?.value || '',
+    type: $('ov_' + k + '_type')?.value || 'static'
+  });
+  return {
+    on: $('ovOn').checked,
+    place: $('ovPlace').value,
+    border: $('ovBorder').value,
+    color: $('ovText').value,
+    opacity: Number($('ovOpacity').value),
+    title: get('title'),
+    subtitle: get('subtitle'),
+    fields: ['one', 'two', 'three'].map(get),
+    font: +$('ovFont').value,
+    stroke: +$('ovStroke').value,
+    width: +$('ovWidth').value / 100,
+    height: +$('ovHeight').value,
+    corner: +$('ovCorner').value,
+    separate: $('ovSeparate').value === '1',
+    independent: $('ovIndependent').checked,
+    positions: Object.fromEntries(['title', 'fields', 'subtitle'].map(k => [k, [+$('ov_' + k + '_x').value / 100, +$('ov_' + k + '_y').value / 100]])),
+    trimStart: trimRange()[0],
+    captionVisible: $('captionVisible').checked,
+    captionX: +$('captionX').value / 100,
+    captionY: +$('captionY').value / 100,
+    captions: captions.map(c => ({ ...c }))
+  };
+}
+
+function drawOverlay(ctx, w, h, split, o, t = 0) {
+  if (!o.on) return;
+  ctx.save();
+  ctx.scale(w / 540, h / 960);
+  const rows = [];
+  if (o.title.on && o.title.text.trim()) rows.push({ key: 'title', text: o.title.text, h: 30 * o.height });
+  const elapsed = Math.max(0, t - o.trimStart);
+  const timeText = formatElapsed(elapsed);
+  const fields = o.fields
+    .map(f => ({ ...f, text: f.type === 'elapsed' ? timeText : f.text }))
+    .filter(f => f.on && (f.type !== 'static' || f.label.trim() || f.text.trim()));
+  if (fields.length) rows.push({ key: 'fields', h: 62 * o.height });
+  if (o.subtitle.on && o.subtitle.text.trim()) rows.push({ key: 'subtitle', text: o.subtitle.text, h: 30 * o.height });
+  const total = rows.reduce((a, r) => a + r.h, 0) + 4 * Math.max(0, rows.length - 1);
+  let y = o.place === 'top' ? 22 : o.place === 'bottom' ? 960 - total - 22 : Math.max(12, Math.min(948 - total, 960 * split - total / 2));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  function panel(x, y, w, h) {
+    ctx.beginPath();
+    const r = Math.min(o.corner, w / 2, h / 2);
+    if (!r) ctx.rect(x, y, w, h);
+    else {
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+    ctx.fillStyle = 'rgba(0,0,0,' + o.opacity + ')';
+    ctx.fill();
+    if (o.stroke) {
+      ctx.strokeStyle = o.border;
+      ctx.lineWidth = o.stroke;
+      ctx.stroke();
+    }
+  }
+
+  function text(t, x, y, size, max) {
+    ctx.fillStyle = o.color;
+    ctx.font = 'bold ' + size * o.font + 'px system-ui, sans-serif';
+    ctx.fillText(t, x, y, Math.max(1, max));
+  }
+
+  for (const row of rows) {
+    const rw = 540 * o.width * (row.key === 'fields' ? 1 : .8);
+    let x = (540 - rw) / 2, ry = y;
+    if (o.independent) {
+      const [px, py] = o.positions[row.key];
+      x = 8 + (524 - rw) * px;
+      ry = 8 + (944 - row.h) * py;
+    }
+    if (row.key !== 'fields') {
+      panel(x, ry, rw, row.h);
+      text(row.text, x + rw / 2, ry + row.h / 2, 17, rw - 12);
+    } else {
+      const cw = rw / fields.length;
+      if (!o.separate) panel(x, ry, rw, row.h);
+      fields.forEach((f, i) => {
+        if (o.separate) panel(x + cw * i + 2, ry, cw - 4, row.h);
+        const cx = x + cw * (i + .5);
+        text(f.label, cx, ry + row.h * .25, 13, cw - 12);
+        text(f.text, cx, ry + row.h * .66, 26, cw - 12);
+      });
+    }
+    y += row.h + 4;
+  }
+
+  const active = o.captions.filter(c => t >= c.start && t < c.end).slice(-1)[0];
+  if (active && o.captionVisible) {
+    const cw = 540 * o.width * .8, ch = 55;
+    const x = 8 + (524 - cw) * o.captionX;
+    const yCap = 8 + (944 - ch) * o.captionY;
+    panel(x, yCap, cw, ch);
+    text(active.text, x + cw / 2, yCap + ch / 2, 19, cw - 24);
+  }
+  ctx.restore();
+}
+
+function refreshOverlay() {
+  const c = overlayPreview.getContext('2d');
+  c.clearRect(0, 0, 540, 960);
+  drawOverlay(c, 540, 960, Number($('layout').value) / 100, overlaySettings(), projectTime(va));
+  $('ovStatus').textContent = $('ovOn').checked ? 'Overlays enabled' : 'Overlays disabled — check Enable overlays to display them.';
+}
+
+function renderCaptions() {
+  const el = $('captionList');
+  el.replaceChildren();
+  captions.forEach((c, i) => {
+    const row = document.createElement('div');
+    row.textContent = c.start + '–' + c.end + ' s: ' + c.text + ' ';
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Remove';
+    b.onclick = () => {
+      captions.splice(i, 1);
+      renderCaptions();
+      refreshOverlay();
+    };
+    row.append(b);
+    el.append(row);
+  });
+}
+
+$('captionAdd').onclick = () => {
+  const text = $('captionText').value.trim();
+  const start = +$('captionStart').value;
+  const end = +$('captionEnd').value;
+  if (!text || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
+    $('captionStatus').textContent = 'Enter text and a valid time range.';
+    return;
+  }
+  captions.push({ text, start, end });
+  $('captionText').value = '';
+  $('captionStatus').textContent = 'Caption added.';
+  renderCaptions();
+  refreshOverlay();
+};
+$('captionReset').onclick = () => {
+  $('captionX').value = 50;
+  $('captionY').value = 97;
+  refreshOverlay();
+};
+$('ovReset').onclick = () => {
+  for (const [k, v] of Object.entries({
+    ovFont: 1, ovStroke: 3, ovWidth: 93, ovHeight: 1, ovCorner: 9, ovSeparate: 0,
+    ovBorder: '#16a7ff', ovText: '#ffffff', ovOpacity: .9, ovPlace: 'divider',
+    ov_title_x: 50, ov_fields_x: 50, ov_subtitle_x: 50,
+    ov_title_y: 42, ov_fields_y: 50, ov_subtitle_y: 58
+  })) $(k).value = v;
+  $('ovIndependent').checked = false;
+  refreshOverlay();
+};
+$('overlayControls').addEventListener('input', refreshOverlay);
+$('overlayControls').addEventListener('change', refreshOverlay);
+$('layout').addEventListener('input', refreshOverlay);
+for (const e of ['timeupdate', 'seeked', 'loadeddata']) va.addEventListener(e, refreshOverlay);
+queueMicrotask(refreshOverlay);
+
+const transport = $('transport');
+function audioMode() {
+  const mode = $('audio').value;
+  ordered().forEach((v, i) => {
+    if (mode === 'none') v.muted = true;
+    else v.muted = mode !== (i === 0 ? 'a' : 'b');
+  });
+}
+$('audio').onchange = audioMode;
+audioMode();
+
+function playbackStatus() {
+  transport.textContent = 'Top: ' + (ordered()[0].paused ? 'paused' : 'playing') + ' | Bottom: ' + (ordered()[1].paused ? 'paused' : 'playing');
+}
+for (const v of [va, vb]) {
+  for (const e of ['playing', 'pause', 'waiting', 'ended', 'error']) v.addEventListener(e, playbackStatus);
+}
+
+$('masterPlay').onclick = async () => {
+  await ensurePreviewHealthy('a');
+  await ensurePreviewHealthy('b');
+  if (!va.src || !vb.src) {
+    transport.textContent = 'Choose both videos first.';
+    return;
+  }
+  if (!duration()) return;
+  const t = projectTime(va) >= duration() - 0.05 ? 0 : Math.min(projectTime(va), duration());
+  seekProject(t);
+  audioMode();
+  const results = await Promise.allSettled([va.play(), vb.play()]);
+  playbackStatus();
+  if (results.some(r => r.status === 'rejected')) {
+    transport.textContent += ' | Request rejected: ' + results.filter(r => r.status === 'rejected').map(r => r.reason.name).join(', ');
+  }
+};
+$('masterPause').onclick = () => {
+  va.pause();
+  vb.pause();
+  transport.textContent = 'Both paused.';
+};
+
+const timeline = $('timeline'), clock = $('clock');
+let trimA = 0, trimB = 0, lastDuration = 0;
+
+function offset(v) {
+  return v === va ? offsetA : offsetB;
+}
+function projectTime(v) {
+  return Math.max(0, (v.currentTime || 0) - offset(v));
+}
+function seekProject(t) {
+  va.currentTime = t + offsetA;
+  vb.currentTime = t + offsetB;
+}
+function duration() {
+  const durA = clipDuration('a');
+  const durB = clipDuration('b');
+  return Number.isFinite(durA) && Number.isFinite(durB)
+    ? Math.max(0, Math.min(durA - offsetA, durB - offsetB))
+    : 0;
+}
+function trimRange() {
+  return [trimA, trimB || duration()];
+}
+function updateTrim(reset = false) {
+  const d = duration();
+  if (reset || d !== lastDuration) {
+    trimA = 0;
+    trimB = d;
+    lastDuration = d;
+  }
+  for (const id of ['trimStart', 'trimEnd']) {
+    $(id).max = d;
+    $(id).disabled = !d || exportingSafe();
+  }
+  $('trimStart').value = trimA.toFixed(2);
+  $('trimEnd').value = trimB.toFixed(2);
+  $('trimInfo').textContent = 'Selected duration: ' + Math.max(0, trimB - trimA).toFixed(2) + ' s';
+}
+function exportingSafe() {
+  return $('cancelExport').disabled === false;
+}
+function setTrim(a, b) {
+  const d = duration();
+  if (!d) return;
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b > d + 0.001 || b - a < 0.1) {
+    updateTrim();
+    $('trimInfo').textContent = 'Invalid range: select at least 0.1 seconds within both clips.';
+    return;
+  }
+  trimA = a;
+  trimB = Math.min(b, d);
+  updateTrim();
+  estimate();
+}
+$('trimStart').onchange = () => setTrim(Number($('trimStart').value), trimB);
+$('trimEnd').onchange = () => setTrim(trimA, Number($('trimEnd').value));
+$('markStart').onclick = () => setTrim(Number(timeline.value), trimB);
+$('markEnd').onclick = () => setTrim(trimA, Number(timeline.value));
+$('resetTrim').onclick = () => {
+  updateTrim(true);
+  estimate();
+};
+
+function applyOffsets(a, b) {
+  const durA = clipDuration('a');
+  const durB = clipDuration('b');
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0 || !Number.isFinite(durA) || !Number.isFinite(durB) || a > durA - 0.1 || b > durB - 0.1) {
+    $('offsetStatus').textContent = 'Choose both clips and valid start points.';
+    return false;
+  }
+  va.pause();
+  vb.pause();
+  offsetA = a;
+  offsetB = b;
+  $('offsetA').value = a;
+  $('offsetB').value = b;
+  try { seekProject(0); } catch (e) {}
+  updateTrim(true);
+  refreshTimeline();
+  estimate();
+  refreshOverlay();
+  const shared = Math.max(0, Math.min(durA - offsetA, durB - offsetB));
+  $('offsetStatus').textContent = 'Shared duration: ' + shared.toFixed(2) + ' s';
+  return true;
+}
+$('applyOffsets').onclick = () => applyOffsets(Number($('offsetA').value), Number($('offsetB').value));
+$('resetOffsets').onclick = () => applyOffsets(0, 0);
+
+// Offset reset happens inside loadImportFromPicker for real new imports only.
+// Do not clear auto-sync status on spurious iOS file-input change echoes.
+
+function refreshTimeline() {
+  const d = duration();
+  if (d !== lastDuration) updateTrim();
+  timeline.max = String(d);
+  timeline.disabled = !d;
+  const t = Math.min(projectTime(va), d);
+  timeline.value = String(t);
+  clock.textContent = t.toFixed(1) + ' / ' + d.toFixed(1) + ' s';
+}
+for (const v of [va, vb]) {
+  for (const e of ['loadedmetadata', 'durationchange', 'emptied', 'timeupdate']) {
+    v.addEventListener(e, refreshTimeline);
+  }
+}
+timeline.addEventListener('input', () => {
+  const t = Number(timeline.value);
+  va.pause();
+  vb.pause();
+  seekProject(t);
+  clock.textContent = t.toFixed(1) + ' / ' + duration().toFixed(1) + ' s';
+});
+for (const v of [va, vb]) {
+  v.addEventListener('ended', () => {
+    va.pause();
+    vb.pause();
+    refreshTimeline();
+  });
+}
+refreshTimeline();
+updateTrim();
+
+/* ---------- Audio auto-sync ---------- */
+function nextPow2(n) {
+  let p = 1;
+  while (p < n) p <<= 1;
+  return p;
+}
+
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      [re[i], re[j]] = [re[j], re[i]];
+      [im[i], im[j]] = [im[j], im[i]];
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = 2 * Math.PI / len;
+    const wRe = Math.cos(ang), wIm = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let curRe = 1, curIm = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const uRe = re[i + j], uIm = im[i + j];
+        const vRe = re[i + j + len / 2] * curRe - im[i + j + len / 2] * curIm;
+        const vIm = re[i + j + len / 2] * curIm + im[i + j + len / 2] * curRe;
+        re[i + j] = uRe + vRe;
+        im[i + j] = uIm + vIm;
+        re[i + j + len / 2] = uRe - vRe;
+        im[i + j + len / 2] = uIm - vIm;
+        const nextRe = curRe * wRe - curIm * wIm;
+        curIm = curRe * wIm + curIm * wRe;
+        curRe = nextRe;
+      }
+    }
+  }
+}
+
+function ifft(re, im) {
+  for (let i = 0; i < im.length; i++) im[i] = -im[i];
+  fft(re, im);
+  for (let i = 0; i < im.length; i++) im[i] = -im[i];
+  const n = re.length;
+  for (let i = 0; i < n; i++) {
+    re[i] /= n;
+    im[i] /= n;
+  }
+}
+
+function monoFromBuffer(buffer) {
+  const ch = buffer.numberOfChannels;
+  const len = buffer.length;
+  const out = new Float32Array(len);
+  for (let c = 0; c < ch; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < len; i++) out[i] += data[i] / ch;
+  }
+  return out;
+}
+
+function downsample(samples, fromRate, toRate) {
+  if (fromRate === toRate) return samples;
+  const ratio = fromRate / toRate;
+  const outLen = Math.floor(samples.length / ratio);
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(samples.length, Math.floor((i + 1) * ratio));
+    let sum = 0, count = 0;
+    for (let j = start; j < end; j++) {
+      sum += samples[j];
+      count++;
+    }
+    out[i] = count ? sum / count : 0;
+  }
+  return out;
+}
+
+function normalize(samples) {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+  if (peak < 1e-8) return samples;
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) out[i] = samples[i] / peak;
+  return out;
+}
+
+function rmsEnergy(samples) {
+  if (!samples.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  return Math.sqrt(sum / samples.length);
+}
+
+/** Amplitude envelope — more robust across different mics/EQ than raw PCM. */
+function envelope(samples, sampleRate) {
+  const win = Math.max(1, Math.floor(sampleRate * 0.01));
+  const out = new Float32Array(samples.length);
+  let acc = 0;
+  for (let i = 0; i < samples.length; i++) {
+    acc += samples[i] * samples[i];
+    if (i >= win) acc -= samples[i - win] * samples[i - win];
+    out[i] = Math.sqrt(acc / Math.min(win, i + 1));
+  }
+  // Remove DC (mean) so cross-correlation focuses on dynamics
+  let mean = 0;
+  for (let i = 0; i < out.length; i++) mean += out[i];
+  mean /= out.length || 1;
+  for (let i = 0; i < out.length; i++) out[i] -= mean;
+  return out;
+}
+
+/**
+ * Returns lag in samples where B best matches A.
+ * Positive lag => B is delayed relative to A => trim B.
+ * Negative lag => A is delayed relative to B => trim A.
+ */
+function crossCorrelateLag(a, b, maxLagSamples) {
+  const n = nextPow2(a.length + b.length);
+  const reA = new Float32Array(n);
+  const imA = new Float32Array(n);
+  const reB = new Float32Array(n);
+  const imB = new Float32Array(n);
+  reA.set(a);
+  reB.set(b);
+  fft(reA, imA);
+  fft(reB, imB);
+
+  const re = new Float32Array(n);
+  const im = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    // conjugate(A) * B
+    re[i] = reA[i] * reB[i] + imA[i] * imB[i];
+    im[i] = reA[i] * imB[i] - imA[i] * reB[i];
+  }
+  ifft(re, im);
+
+  let bestLag = 0, bestVal = -Infinity;
+  const limit = Math.min(maxLagSamples, Math.floor(n / 2) - 1);
+  for (let lag = -limit; lag <= limit; lag++) {
+    const idx = lag < 0 ? n + lag : lag;
+    const val = re[idx];
+    if (val > bestVal) {
+      bestVal = val;
+      bestLag = lag;
+    }
+  }
+  return { lag: bestLag, score: bestVal };
+}
+
+function makeMonoAudioBuffer(samples, sampleRate) {
+  const length = Math.max(1, samples.length);
+  const ctx = new OfflineAudioContext(1, length, sampleRate);
+  const buffer = ctx.createBuffer(1, length, sampleRate);
+  buffer.getChannelData(0).set(samples.length ? samples : new Float32Array(1));
+  return buffer;
+}
+
+async function decodeAudioDataFromFile(file, preloadedBuffer) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('Web Audio is not available in this browser.');
+  if (!preloadedBuffer) {
+    throw new Error(
+      'Missing in-memory buffer for “' + ((file && file.name) || 'video') + '”. Re-import the clip.'
+    );
+  }
+  const ctx = new AC();
+  try {
+    await ctx.resume().catch(() => {});
+    // Use the working buffer directly (may detach). Do not slice another 300MB copy.
+    return await ctx.decodeAudioData(preloadedBuffer);
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+async function decodeAudioDataFromArrayBuffer(ab, mimeHint) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('Web Audio is not available in this browser.');
+  const ctx = new AC();
+  try {
+    await ctx.resume().catch(() => {});
+    return await ctx.decodeAudioData(ab.slice(0));
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+function loadScriptOnce(src, globalName) {
+  if (globalName && globalThis[globalName]) return Promise.resolve(globalThis[globalName]);
+  if (!loadScriptOnce._pending) loadScriptOnce._pending = new Map();
+  if (loadScriptOnce._pending.has(src)) return loadScriptOnce._pending.get(src);
+  const p = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    s.onload = () => resolve(globalName ? globalThis[globalName] : true);
+    s.onerror = () => reject(new Error('Failed to load ' + src));
+    document.head.appendChild(s);
+  });
+  loadScriptOnce._pending.set(src, p);
+  return p;
+}
+
+async function loadMp4Box() {
+  const MP4Box = await loadScriptOnce('mp4box.min.js', 'MP4Box');
+  if (!MP4Box || !MP4Box.createFile) throw new Error('MP4Box library unavailable.');
+  return MP4Box;
+}
+
+const AAC_SAMPLE_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+
+function aacFreqIndex(sampleRate) {
+  let best = 3;
+  let bestDiff = Infinity;
+  for (let i = 0; i < AAC_SAMPLE_RATES.length; i++) {
+    const d = Math.abs(AAC_SAMPLE_RATES[i] - sampleRate);
+    if (d < bestDiff) {
+      bestDiff = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function makeAdtsFrame(aacPayload, sampleRate, channels, objectType = 2) {
+  const len = aacPayload.byteLength + 7;
+  const freqIndex = aacFreqIndex(sampleRate);
+  const ch = Math.max(1, Math.min(7, channels || 2));
+  const header = new Uint8Array(7);
+  header[0] = 0xff;
+  header[1] = 0xf1;
+  header[2] = (((objectType - 1) & 0x03) << 6) | ((freqIndex & 0x0f) << 2) | ((ch >> 2) & 0x01);
+  header[3] = ((ch & 0x03) << 6) | ((len >> 11) & 0x03);
+  header[4] = (len >> 3) & 0xff;
+  header[5] = ((len & 0x07) << 5) | 0x1f;
+  header[6] = 0xfc;
+  const out = new Uint8Array(len);
+  out.set(header, 0);
+  out.set(aacPayload, 7);
+  return out;
+}
+
+function trackLooksLikeAac(track) {
+  const codec = String(track.codec || track.codecid || '').toLowerCase();
+  return codec.includes('mp4a') || codec.includes('aac') || track.audio;
+}
+
+/** Demux AAC from MP4/MOV (works for iPhone HEVC+.mov where playback decode often fails). */
+async function extractAacAdtsFromContainer(file, maxSeconds, preloadedBuffer) {
+  const MP4Box = await loadMp4Box();
+  // Require the import-time memory copy — never call file.arrayBuffer() (wipes live previews).
+  if (!preloadedBuffer) {
+    throw new Error(
+      'Missing in-memory buffer for demux of “' + ((file && file.name) || 'video') + '”.'
+    );
+  }
+  // Master import buffer — append in chunks (never buffer.slice(0) of the whole file).
+  const buffer = preloadedBuffer;
+
+  return new Promise((resolve, reject) => {
+    const mp4 = MP4Box.createFile();
+    let settled = false;
+    let audioTrackId = null;
+    let sampleRate = 48000;
+    let channels = 2;
+    let objectType = 2;
+    let timescale = 1;
+    const frames = [];
+    let maxCts = 0;
+    let reachedEnd = false;
+
+    const fail = err => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+    const succeed = data => {
+      if (settled) return;
+      settled = true;
+      resolve(data);
+    };
+
+    function finish() {
+      if (settled) return;
+      if (!frames.length) {
+        fail(new Error('Demux produced no AAC frames.'));
+        return;
+      }
+      let total = 0;
+      for (const f of frames) total += f.byteLength;
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const f of frames) {
+        out.set(f, offset);
+        offset += f.byteLength;
+      }
+      succeed({ adts: out.buffer, sampleRate, channels, frameCount: frames.length });
+    }
+
+    mp4.onError = e => fail(new Error('MP4 demux error: ' + (e && e.message ? e.message : e)));
+    mp4.onReady = info => {
+      const track = (info.tracks || []).find(t => t.audio || t.type === 'audio' || trackLooksLikeAac(t));
+      if (!track || !track.audio) {
+        fail(new Error('No AAC/audio track found in container.'));
+        return;
+      }
+      audioTrackId = track.id;
+      timescale = track.timescale || info.timescale || 1;
+      sampleRate = track.audio.sample_rate || track.audio.samplerate || sampleRate;
+      channels = track.audio.channel_count || track.audio.channels || channels;
+      const codec = String(track.codec || '');
+      const m = codec.match(/mp4a\.40\.(\d+)/i);
+      if (m) objectType = Number(m[1]) || 2;
+      maxCts = Math.floor(Math.max(0.5, maxSeconds) * timescale);
+      mp4.setExtractionOptions(audioTrackId, null, { nbSamples: 500 });
+      mp4.start();
+    };
+
+    mp4.onSamples = (id, user, samples) => {
+      if (id !== audioTrackId || settled || !samples || !samples.length) return;
+      for (const sample of samples) {
+        if (maxCts && sample.cts > maxCts) {
+          reachedEnd = true;
+          break;
+        }
+        const payload = sample.data instanceof Uint8Array
+          ? sample.data
+          : new Uint8Array(sample.data.buffer, sample.data.byteOffset, sample.data.byteLength);
+        if (payload.byteLength) frames.push(makeAdtsFrame(payload, sampleRate, channels, objectType));
+      }
+      try {
+        mp4.releaseUsedSamples(id, samples[samples.length - 1].number);
+      } catch (e) {}
+      if (reachedEnd) {
+        try { mp4.stop(); } catch (e) {}
+        finish();
+      }
+    };
+
+    try {
+      // Feed MP4Box in small copies so the master import buffer is never detached/duplicated whole.
+      const CHUNK = 1024 * 1024;
+      let offset = 0;
+      const total = buffer.byteLength;
+      const pump = () => {
+        if (settled) return;
+        try {
+          if (reachedEnd || offset >= total) {
+            try { mp4.flush(); } catch (e) {}
+            setTimeout(() => { if (!settled) finish(); }, 60);
+            return;
+          }
+          const end = Math.min(offset + CHUNK, total);
+          const chunk = buffer.slice(offset, end);
+          chunk.fileStart = offset;
+          offset = end;
+          mp4.appendBuffer(chunk);
+          if (reachedEnd) {
+            try { mp4.stop(); } catch (e) {}
+            finish();
+            return;
+          }
+          setTimeout(pump, 0);
+        } catch (e) {
+          fail(e);
+        }
+      };
+      pump();
+    } catch (e) {
+      fail(e);
+    }
+  });
+}
+
+async function decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer) {
+  if (onStatus) onStatus(`Demuxing audio track from “${file.name}” (iPhone/MOV-friendly)…`);
+  const { adts, frameCount } = await extractAacAdtsFromContainer(file, maxSeconds, preloadedBuffer);
+  if (onStatus) onStatus(`Decoding ${frameCount} demuxed AAC frames from “${file.name}”…`);
+  try {
+    return await decodeAudioDataFromArrayBuffer(adts, 'audio/aac');
+  } catch (e) {
+    // Some browsers want an explicit AAC blob type.
+    const typed = await new Blob([adts], { type: 'audio/aac' }).arrayBuffer();
+    return await decodeAudioDataFromArrayBuffer(typed, 'audio/aac');
+  }
+}
+
+function likelyContainerNeedsDemux(file) {
+  const name = (file.name || '').toLowerCase();
+  const type = (file.type || '').toLowerCase();
+  return (
+    name.endsWith('.mov') ||
+    name.endsWith('.mp4') ||
+    name.endsWith('.m4v') ||
+    name.endsWith('.m4a') ||
+    type.includes('quicktime') ||
+    type.includes('mp4') ||
+    type.includes('mpeg')
+  );
+}
+
+async function waitForMediaMetadata(media, timeoutMs = 20000) {
+  if (media.readyState >= 1 && Number.isFinite(media.duration)) return;
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const done = fn => event => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      media.removeEventListener('loadedmetadata', onMeta);
+      media.removeEventListener('error', onErr);
+      fn(event);
+    };
+    let timer = 0;
+    const onMeta = done(() => resolve());
+    const onErr = done(() => reject(new Error('Media element could not load this file.')));
+    const onTimeout = done(() => reject(new Error('Timed out waiting for video metadata.')));
+    timer = setTimeout(onTimeout, timeoutMs);
+    media.addEventListener('loadedmetadata', onMeta);
+    media.addEventListener('error', onErr);
+  });
+}
+
+/** Re-encode audio via MediaRecorder when element captureStream is available. */
+async function decodeAudioViaCaptureStream(media, captureSeconds) {
+  const capture = media.captureStream || media.mozCaptureStream;
+  if (!capture || !window.MediaRecorder) {
+    throw new Error('captureStream/MediaRecorder unavailable.');
+  }
+  media.currentTime = 0;
+  media.muted = true;
+  await media.play();
+  const stream = capture.call(media);
+  const audioTracks = stream.getAudioTracks();
+  if (!audioTracks.length) {
+    media.pause();
+    throw new Error('No audio track exposed by captureStream.');
+  }
+  const audioStream = new MediaStream(audioTracks);
+  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(
+    t => MediaRecorder.isTypeSupported(t)
+  );
+  const chunks = [];
+  const rec = new MediaRecorder(audioStream, mime ? { mimeType: mime } : {});
+  const stopped = new Promise((resolve, reject) => {
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onerror = e => reject(e.error || new Error('MediaRecorder failed'));
+    rec.onstop = resolve;
+  });
+  rec.start(200);
+  await new Promise(resolve => {
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      media.pause();
+      resolve();
+    };
+    const watch = () => {
+      if (media.ended || media.currentTime >= captureSeconds - 0.05) {
+        done();
+        return;
+      }
+      requestAnimationFrame(watch);
+    };
+    media.addEventListener('ended', done, { once: true });
+    watch();
+    setTimeout(done, (captureSeconds + 2) * 1000);
+  });
+  if (rec.state !== 'inactive') rec.stop();
+  await stopped;
+  audioTracks.forEach(t => t.stop());
+  if (!chunks.length) throw new Error('MediaRecorder produced no audio data.');
+  const blob = new Blob(chunks, { type: rec.mimeType || chunks[0].type || 'audio/webm' });
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  try {
+    await ctx.resume().catch(() => {});
+    return await ctx.decodeAudioData((await blob.arrayBuffer()).slice(0));
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+function createProbeVideo(url) {
+  const media = document.createElement('video');
+  media.preload = 'auto';
+  media.playsInline = true;
+  media.setAttribute('playsinline', '');
+  media.setAttribute('webkit-playsinline', '');
+  media.crossOrigin = 'anonymous';
+  media.src = url;
+  return media;
+}
+
+async function decodeAudioViaScriptProcessor(media, captureSeconds) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  await ctx.resume().catch(() => {});
+  const sampleRate = ctx.sampleRate;
+  const maxSamples = Math.ceil(captureSeconds * sampleRate);
+  const chunks = [];
+  let writePos = 0;
+
+  const source = ctx.createMediaElementSource(media);
+  const processor = ctx.createScriptProcessor(4096, 2, 1);
+  const silent = ctx.createGain();
+  silent.gain.value = 0;
+  media._scopecamProcessor = processor;
+
+  processor.onaudioprocess = e => {
+    if (writePos >= maxSamples) return;
+    const left = e.inputBuffer.getChannelData(0);
+    const right = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : left;
+    const n = Math.min(left.length, maxSamples - writePos);
+    const mono = new Float32Array(n);
+    for (let i = 0; i < n; i++) mono[i] = (left[i] + right[i]) * 0.5;
+    chunks.push(mono);
+    writePos += n;
+  };
+
+  source.connect(processor);
+  processor.connect(silent);
+  silent.connect(ctx.destination);
+
+  media.currentTime = 0;
+  media.muted = false;
+  media.volume = 1;
+  try {
+    await media.play();
+  } catch (e) {
+    media.muted = true;
+    await media.play();
+  }
+
+  await new Promise(resolve => {
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      media.pause();
+      resolve();
+    };
+    const watch = () => {
+      if (writePos >= maxSamples || media.ended || media.currentTime >= captureSeconds - 0.05) {
+        done();
+        return;
+      }
+      requestAnimationFrame(watch);
+    };
+    media.addEventListener('ended', done, { once: true });
+    watch();
+    setTimeout(done, (captureSeconds + 2) * 1000);
+  });
+
+  processor.onaudioprocess = null;
+  try { processor.disconnect(); } catch (e) {}
+  try { source.disconnect(); } catch (e) {}
+  try { silent.disconnect(); } catch (e) {}
+  delete media._scopecamProcessor;
+  await ctx.close().catch(() => {});
+
+  if (writePos < sampleRate * 0.2) {
+    throw new Error('Little or no audio was captured from playback.');
+  }
+  const samples = new Float32Array(writePos);
+  let offset = 0;
+  for (const chunk of chunks) {
+    samples.set(chunk, offset);
+    offset += chunk.length;
+  }
+  if (rmsEnergy(samples) < 0.0005) {
+    throw new Error('Captured playback audio was effectively silent.');
+  }
+  return makeMonoAudioBuffer(samples, sampleRate);
+}
+
+/** Fallback when decodeAudioData rejects video containers (common on Safari / some MP4/MOV). */
+async function decodeAudioViaElement(file, maxSeconds) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('Web Audio is not available in this browser.');
+
+  const url = URL.createObjectURL(file);
+  const errors = [];
+  try {
+    const probe = createProbeVideo(url);
+    try {
+      await waitForMediaMetadata(probe);
+      const duration = Number.isFinite(probe.duration) ? probe.duration : maxSeconds;
+      const captureSeconds = Math.max(0.5, Math.min(maxSeconds, duration || maxSeconds));
+      probe.pause();
+      probe.removeAttribute('src');
+      probe.load();
+
+      try {
+        const media = createProbeVideo(url);
+        try {
+          await waitForMediaMetadata(media);
+          return await decodeAudioViaScriptProcessor(media, captureSeconds);
+        } finally {
+          media.pause();
+          media.removeAttribute('src');
+          media.load();
+        }
+      } catch (e) {
+        errors.push(e && e.message ? e.message : String(e));
+      }
+
+      try {
+        const media = createProbeVideo(url);
+        try {
+          await waitForMediaMetadata(media);
+          return await decodeAudioViaCaptureStream(media, captureSeconds);
+        } finally {
+          media.pause();
+          media.removeAttribute('src');
+          media.load();
+        }
+      } catch (e) {
+        errors.push(e && e.message ? e.message : String(e));
+      }
+
+      throw new Error(errors.join(' | ') || 'Could not extract audio from media element.');
+    } finally {
+      probe.pause();
+      probe.removeAttribute('src');
+      probe.load();
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
+  const file = fileState.file || fileState;
+  const errors = [];
+  const preferDemux = likelyContainerNeedsDemux(file) || (file.size || 0) > 12 * 1048576;
+  const large = (file.size || 0) > 40 * 1048576;
+
+  // One working ArrayBuffer for THIS clip only. Never keep a second full-file slice.
+  let preloadedBuffer = await getWorkingArrayBuffer(fileState, onStatus);
+
+  async function refreshPreloaded() {
+    preloadedBuffer = await getWorkingArrayBuffer(fileState, onStatus);
+    return preloadedBuffer;
+  }
+
+  if (preferDemux) {
+    try {
+      const audioBuf = await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
+      preloadedBuffer = null;
+      await yieldToBrowser();
+      return audioBuf;
+    } catch (demuxErr) {
+      errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
+      preloadedBuffer = null;
+      if (onStatus) {
+        onStatus(`Demux failed for “${file.name}”. Trying other audio extract methods…`);
+      }
+      try { await refreshPreloaded(); } catch (e) {}
+    }
+  }
+
+  // Avoid direct decode of huge .mov containers (needs another full decode of video bytes).
+  if (!large && (!preferDemux || (file.size || 0) <= 40 * 1048576)) {
+    try {
+      if (onStatus && preferDemux) onStatus(`Trying direct audio decode for “${file.name}”…`);
+      if (!preloadedBuffer) await refreshPreloaded();
+      const audioBuf = await decodeAudioDataFromFile(file, preloadedBuffer);
+      preloadedBuffer = null;
+      await yieldToBrowser();
+      return audioBuf;
+    } catch (directErr) {
+      errors.push('direct: ' + (directErr && directErr.message ? directErr.message : directErr));
+      preloadedBuffer = null;
+      try { await refreshPreloaded(); } catch (e) {}
+    }
+  }
+
+  if (!preferDemux) {
+    try {
+      if (!preloadedBuffer) await refreshPreloaded();
+      const audioBuf = await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
+      preloadedBuffer = null;
+      return audioBuf;
+    } catch (demuxErr) {
+      errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
+      preloadedBuffer = null;
+    }
+  }
+
+  throw new Error(
+    `Could not read audio from “${file.name}”. ${errors.join(' | ')}. ` +
+    'iPhone .mov files need an AAC audio track; try Safari if this browser cannot demux, or sync manually.'
+  );
+}
+
+async function envelopeFromClip(fileState, windowSeconds, onStatus, label) {
+  if (onStatus) onStatus(`Analyzing audio for ${label} (one file at a time)…`);
+  const buf = await decodeFileAudio(fileState, windowSeconds + 2, onStatus);
+  const targetRate = 4000;
+  const raw = downsample(monoFromBuffer(buf), buf.sampleRate, targetRate);
+  const duration = buf.duration;
+  const maxSamples = Math.floor(windowSeconds * targetRate);
+  const clipped = raw.subarray(0, Math.min(raw.length, maxSamples));
+  const env = normalize(envelope(clipped, targetRate));
+  const energy = rmsEnergy(raw);
+  await yieldToBrowser(80);
+  return { env, raw, duration, energy, targetRate };
+}
+
+async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
+  // Never park into IndexedDB. Temporarily drop the other clip's ArrayBuffer so Safari
+  // is less likely to reload the tab, but keep both Blobs/URLs so previews can return.
+  async function withSiblingBufferReleased(keepId, fn) {
+    const other = keepId === 'a' ? 'b' : 'a';
+    const saved = states[other].buffer;
+    states[other].buffer = null;
+    states[other].bufferPromise = null;
+    await yieldToBrowser(40);
+    try {
+      return await fn();
+    } finally {
+      if (saved && saved.byteLength) {
+        states[other].buffer = saved;
+        states[other].bufferPromise = Promise.resolve(saved);
+      }
+    }
+  }
+
+  if (onStatus) onStatus('Analyzing Video A audio…');
+  const packA = await withSiblingBufferReleased('a', () =>
+    envelopeFromClip(states.a, windowSeconds, onStatus, 'Video A')
+  );
+  await yieldToBrowser(120);
+  if (onStatus) onStatus('Analyzing Video B audio…');
+  const packB = await withSiblingBufferReleased('b', () =>
+    envelopeFromClip(states.b, windowSeconds, onStatus, 'Video B')
+  );
+
+  if (packA.energy < 0.005 || packB.energy < 0.005) {
+    throw new Error('One or both clips have little/no usable audio. Try manual sync or record with audio.');
+  }
+
+  const targetRate = packA.targetRate;
+  const maxSamples = Math.floor(windowSeconds * targetRate);
+  const a = packA.env;
+  const b = packB.env;
+  const rawA = packA.raw;
+  const rawB = packB.raw;
+  const maxLag = Math.floor(Math.min(a.length, b.length) * 0.9);
+  if (onStatus) onStatus('Aligning audio waveforms…');
+  const { lag } = crossCorrelateLag(a, b, maxLag);
+  const lagSeconds = lag / targetRate;
+
+  let trimA = 0, trimB = 0;
+  if (lagSeconds >= 0) trimB = lagSeconds;
+  else trimA = -lagSeconds;
+
+  const startA = Math.floor(trimA * targetRate);
+  const startB = Math.floor(trimB * targetRate);
+  const sharedLen = Math.min(rawA.length - startA, rawB.length - startB, maxSamples);
+  const threshold = 0.02;
+  let lead = 0;
+  const hop = Math.floor(targetRate * 0.02);
+  for (; lead + hop < sharedLen; lead += hop) {
+    let e = 0;
+    for (let i = 0; i < hop; i++) {
+      const sa = rawA[startA + lead + i] || 0;
+      const sb = rawB[startB + lead + i] || 0;
+      e += sa * sa + sb * sb;
+    }
+    if (Math.sqrt(e / (2 * hop)) > threshold) break;
+  }
+  const silenceTrim = Math.min(
+    lead / targetRate,
+    Math.max(0, Math.min(packA.duration - trimA, packB.duration - trimB) - 0.5)
+  );
+  if (silenceTrim > 0.15) {
+    trimA += silenceTrim;
+    trimB += silenceTrim;
+  }
+
+  return {
+    offsetA: Math.max(0, Math.min(trimA, packA.duration - 0.1)),
+    offsetB: Math.max(0, Math.min(trimB, packB.duration - 0.1)),
+    lagSeconds,
+    silenceTrim,
+    sampleRate: targetRate
+  };
+}
+
+$('autoSync').onclick = async () => {
+  const status = $('autoSyncStatus');
+  if (states.a.importing || states.b.importing) {
+    status.textContent = 'Wait until both imports finish copying into memory.';
+    return;
+  }
+  if (!states.a.file || !states.b.file) {
+    status.textContent = 'Choose both videos and wait until each status line says “ready for auto-sync”.';
+    return;
+  }
+  // Prefer cached durations — do NOT remount just to read duration (remounts wipe iPhone players).
+  status.textContent = 'Checking clips…';
+  if (!Number.isFinite(clipDuration('a')) || !Number.isFinite(clipDuration('b'))) {
+    const endPre = beginSuppressFileChanges();
+    try {
+      if (!Number.isFinite(clipDuration('a'))) await ensurePreviewHealthy('a');
+      if (!Number.isFinite(clipDuration('b'))) await ensurePreviewHealthy('b');
+    } finally {
+      endPre();
+    }
+  }
+  if (!Number.isFinite(clipDuration('a')) || !Number.isFinite(clipDuration('b'))) {
+    status.textContent = 'Could not read duration for one or both clips. Clips are still in memory — try Play both, then Auto-sync again.';
+    updateFileInfo('a');
+    updateFileInfo('b');
+    return;
+  }
+  const windowSeconds = Math.max(5, Math.min(90, Number($('autoSyncWindow').value) || 30));
+  const btn = $('autoSync');
+  btn.disabled = true;
+  va.pause();
+  vb.pause();
+  status.textContent = 'Preparing clips for audio analysis…';
+  const endSync = beginSuppressFileChanges();
+  try {
+    sessionStorage.setItem('scopecam-last-autosync', 'started:' + Date.now());
+    try {
+      await ensureBothImportBuffers(msg => { status.textContent = msg; });
+    } catch (bufErr) {
+      throw new Error(
+        'Could not rebuild import buffers (' + (bufErr.message || bufErr) + '). ' +
+        'Re-import both videos, keep other Safari tabs closed, then try Auto-sync again.'
+      );
+    }
+    if (!states.a.buffer?.byteLength || !states.b.buffer?.byteLength) {
+      throw new Error('Import buffers still missing after rebuild. Please re-import both videos.');
+    }
+    detachPreviewDecoders();
+    updateFileInfo('a', 'Paused for audio analysis — file still loaded.');
+    updateFileInfo('b', 'Paused for audio analysis — file still loaded.');
+    await yieldToBrowser(80);
+    status.textContent = 'Analyzing audio one clip at a time…';
+    const result = await findAudioOffsets(
+      states.a,
+      states.b,
+      windowSeconds,
+      msg => { status.textContent = msg; }
+    );
+    status.textContent = 'Restoring video previews…';
+    await reattachPreviewDecoders();
+    status.textContent = 'Applying sync offsets…';
+    const applied = applyOffsets(
+      Number(result.offsetA.toFixed(3)),
+      Number(result.offsetB.toFixed(3))
+    );
+    if (!applied) {
+      status.textContent = 'Audio sync found offsets but could not apply them (missing duration). Clips are still loaded — try Auto-sync again.';
+      updateFileInfo('a');
+      updateFileInfo('b');
+      return;
+    }
+    if (!previewHealthy(va)) await forceRemountPreview('a');
+    if (!previewHealthy(vb)) await forceRemountPreview('b');
+    const lagMsg = result.offsetA >= result.offsetB
+      ? `trimmed ${result.offsetA.toFixed(3)} s from Video A`
+      : `trimmed ${result.offsetB.toFixed(3)} s from Video B`;
+    const silenceMsg = result.silenceTrim > 0.15
+      ? ` (includes ${result.silenceTrim.toFixed(2)} s shared leading quiet)`
+      : '';
+    lastAutoSyncResult = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. healthyA=${previewHealthy(va)} healthyB=${previewHealthy(vb)}`;
+    sessionStorage.setItem('scopecam-last-autosync', lastAutoSyncResult);
+    status.textContent = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. Review playback, then fine-tune manually if needed.`;
+    updateFileInfo('a');
+    updateFileInfo('b');
+  } catch (e) {
+    try { await reattachPreviewDecoders(); } catch (reattachErr) {}
+    try {
+      if (!previewHealthy(va) && states.a.file) await forceRemountPreview('a');
+      if (!previewHealthy(vb) && states.b.file) await forceRemountPreview('b');
+    } catch (remountErr) {}
+    lastAutoSyncResult = 'Auto-sync failed: ' + (e.message || e);
+    sessionStorage.setItem('scopecam-last-autosync', lastAutoSyncResult);
+    status.textContent = lastAutoSyncResult;
+    updateFileInfo('a');
+    updateFileInfo('b');
+  } finally {
+    endSync();
+    btn.disabled = false;
+  }
+};
+
+/* ---------- Export ---------- */
+let exporting = false, cancelExport = false, exportUrl = null, audioCtx = null, audioNodes = null;
+$('cancelExport').onclick = () => {
+  cancelExport = true;
+};
+
+$('export').onclick = async () => {
+  if (exporting) return;
+  const status = $('exportStatus'), progress = $('exportProgress'), link = $('downloadExport');
+  $('saveToLibrary').hidden = true;
+  lastExportBlob = null;
+  lastExportMeta = null;
+  if (!duration()) {
+    status.textContent = 'Choose both videos first.';
+    return;
+  }
+  const [rangeStart, rangeEnd] = trimRange();
+  const canvas = document.createElement('canvas');
+  canvas.width = Number($('resolution').value);
+  canvas.height = canvas.width * 16 / 9;
+  if (!canvas.captureStream || !window.MediaRecorder) {
+    status.textContent = 'Canvas recording is not supported by this browser.';
+    return;
+  }
+  const mode = $('audio').value;
+  const split = Number($('layout').value) / 100;
+  const fits = [framing(0), framing(1)];
+  const videos = ordered();
+  const audioIndexes = mode === 'none'
+    ? []
+    : [videos[mode === 'a' ? 0 : 1] === va ? 0 : 1];
+  const overlay = overlaySettings();
+  const ctx = canvas.getContext('2d');
+  let stream, rec, raf, timer, dest, failed = false;
+  const chunks = [];
+  const controls = [...document.querySelectorAll('input,select,button')].filter(x => x.id !== 'cancelExport');
+  const old = controls.map(x => x.disabled);
+
+  const draw = (v, y, h, fit) => {
+    const w = canvas.width;
+    const scale = (fit.fit === 'cover' ? Math.max : Math.min)(w / v.videoWidth, h / v.videoHeight) * fit.z;
+    const dw = v.videoWidth * scale, dh = v.videoHeight * scale;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, y, w, h);
+    ctx.clip();
+    ctx.drawImage(v, (w - dw) / 2 + w * fit.x / 100, y + (h - dh) / 2 + h * fit.y / 100, dw, dh);
+    ctx.restore();
+  };
+  const paint = () => {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    draw(videos[0], 0, canvas.height * split, fits[0]);
+    draw(videos[1], canvas.height * split, canvas.height * (1 - split), fits[1]);
+    drawOverlay(ctx, canvas.width, canvas.height, split, overlay, projectTime(va));
+  };
+  const seek = v => new Promise((resolve, reject) => {
+    if (Math.abs(v.currentTime - (rangeStart + offset(v))) < 0.001 && !v.seeking) {
+      resolve();
+      return;
+    }
+    let timeout;
+    const done = () => {
+      clearTimeout(timeout);
+      v.removeEventListener('seeked', done);
+      resolve();
+    };
+    v.addEventListener('seeked', done);
+    timeout = setTimeout(() => {
+      v.removeEventListener('seeked', done);
+      reject(new Error('Seek timed out'));
+    }, 10000);
+    v.currentTime = rangeStart + offset(v);
+  });
+
+  exporting = true;
+  cancelExport = false;
+  controls.forEach(x => x.disabled = true);
+  $('cancelExport').disabled = false;
+  link.hidden = true;
+  progress.value = 0;
+
+  try {
+    status.textContent = 'Preparing export…';
+    va.pause();
+    vb.pause();
+    if (audioIndexes.length) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw Error('Audio capture unavailable; try muted export.');
+      if (!audioCtx) {
+        audioCtx = new AC();
+        audioNodes = [audioCtx.createMediaElementSource(va), audioCtx.createMediaElementSource(vb)];
+        audioNodes.forEach(n => n.connect(audioCtx.destination));
+      }
+      await audioCtx.resume();
+      dest = audioCtx.createMediaStreamDestination();
+      audioIndexes.forEach(i => audioNodes[i].connect(dest));
+    }
+    await Promise.all([seek(va), seek(vb)]);
+    paint();
+    stream = canvas.captureStream(30);
+    if (dest) dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+    const candidates = ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    const mime = candidates.find(t => MediaRecorder.isTypeSupported(t));
+    rec = new MediaRecorder(stream, {
+      ...(mime ? { mimeType: mime } : {}),
+      videoBitsPerSecond: canvas.width === 720 ? 3000000 : 6000000
+    });
+    const finished = new Promise((resolve, reject) => {
+      rec.ondataavailable = e => {
+        if (e.data.size) chunks.push(e.data);
+      };
+      rec.onstop = resolve;
+      rec.onerror = e => reject(e.error || Error('Recording failed'));
+    });
+    finished.catch(() => {});
+    audioMode();
+    rec.start(1000);
+    await Promise.all([va.play(), vb.play()]);
+    const total = rangeEnd - rangeStart;
+    const start = performance.now();
+    const frame = () => {
+      if (cancelExport || va.ended || vb.ended || Math.min(projectTime(va), projectTime(vb)) >= rangeEnd - 0.05) {
+        if (rec.state !== 'inactive') rec.stop();
+        return;
+      }
+      try {
+        paint();
+        progress.value = Math.min(1, Math.max(0, projectTime(va) - rangeStart) / total);
+        status.textContent = 'Exporting ' + Math.round(progress.value * 100) + '%';
+        raf = requestAnimationFrame(frame);
+      } catch (e) {
+        failed = true;
+        if (rec.state !== 'inactive') rec.stop();
+      }
+    };
+    frame();
+    timer = setInterval(() => {
+      if (cancelExport || document.hidden || performance.now() - start > (total + 30) * 1000) {
+        if (!cancelExport) failed = true;
+        if (rec.state !== 'inactive') rec.stop();
+      }
+    }, 500);
+    await finished;
+    if (cancelExport) {
+      status.textContent = 'Export cancelled.';
+      return;
+    }
+    if (failed || !chunks.length) throw Error('Export interrupted or empty. Keep the page visible.');
+    const type = rec.mimeType || chunks[0].type || 'video/webm';
+    const blob = new Blob(chunks, { type });
+    if (exportUrl) URL.revokeObjectURL(exportUrl);
+    exportUrl = URL.createObjectURL(blob);
+    link.href = exportUrl;
+    link.download = 'ScopeCam-export.' + (type.includes('mp4') ? 'mp4' : 'webm');
+    link.hidden = false;
+    progress.value = 1;
+    lastExportBlob = blob;
+    lastExportMeta = {
+      mimeType: type,
+      width: canvas.width,
+      height: canvas.height,
+      name: defaultExportName(type)
+    };
+    const saveBtn = $('saveToLibrary');
+    saveBtn.hidden = false;
+    status.textContent = 'Export ready: ' + type + ' | ' + (blob.size / 1048576).toFixed(1) + ' MB. Saving to library…';
+    try {
+      const record = await saveExportToLibrary(blob, lastExportMeta);
+      saveBtn.hidden = true;
+      status.textContent = 'Export ready and saved to library: “' + record.name + '” (' +
+        (blob.size / 1048576).toFixed(1) + ' MB). Open the Saved tab or use Download file.';
+      refreshSavedList().catch(() => {});
+    } catch (saveErr) {
+      saveBtn.hidden = false;
+      const quota = saveErr && saveErr.name === 'QuotaExceededError';
+      status.textContent = 'Export ready (' + (blob.size / 1048576).toFixed(1) + ' MB), but library save failed. ' +
+        (quota
+          ? 'Browser storage is full — download the file or free space in Saved, then tap Save to library.'
+          : ((saveErr.message || saveErr) + ' You can still download the file or tap Save to library.'));
+    }
+  } catch (e) {
+    status.textContent = 'Export failed: ' + e.message;
+  } finally {
+    cancelAnimationFrame(raf);
+    clearInterval(timer);
+    if (rec && rec.state !== 'inactive') rec.stop();
+    va.pause();
+    vb.pause();
+    if (dest && audioNodes) {
+      audioIndexes.forEach(i => {
+        try { audioNodes[i].disconnect(dest); } catch (e) {}
+      });
+    }
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    controls.forEach((x, i) => x.disabled = old[i]);
+    $('cancelExport').disabled = true;
+    exporting = false;
+    refreshTimeline();
+  }
+};
+
+$('fullPreview').onclick = () => {
+  const expanded = document.body.classList.toggle('expanded');
+  $('fullPreview').textContent = expanded ? 'Exit expanded preview' : 'Expand preview';
+};
+
+function estimate() {
+  const rate = $('resolution').value === '720' ? 3 : 6;
+  const d = trimRange()[1] - trimRange()[0];
+  $('estimate').textContent = d
+    ? 'Estimated output: ' + Math.round(d * (rate + 0.2) / 8) + ' MB (actual size varies).'
+    : 'Choose two videos to estimate output size.';
+}
+$('resolution').addEventListener('change', estimate);
+for (const v of [va, vb]) {
+  for (const e of ['loadedmetadata', 'durationchange', 'emptied']) v.addEventListener(e, estimate);
+}
+estimate();
+
+queueMicrotask(() => { maybeRestoreSession(); });
+</script>
+</body>
+</html>

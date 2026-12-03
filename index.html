@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.42</title>
+<title>ScopeCam Editor v0.43</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.42-STABLE · LOWER MEMORY SYNC</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.43-STABLE · REBUILD BUFFERS</div>
 
-<h1>ScopeCam Editor <small>v0.42</small></h1>
+<h1>ScopeCam Editor <small>v0.43</small></h1>
 <p>Two cameras. One seamless video. <small style="color:#a7c5b0">(Stable sync: keeps clips in memory, no IndexedDB parking)</small></p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -355,7 +355,7 @@ function updateFileInfo(id, extra) {
   const ready = Number.isFinite(dur);
   info.textContent = `Loaded: ${s.file.name} · ${formatBytes(s.file.size)}` +
     (ready ? ` · ${dur.toFixed(1)} s` : ' · loading preview…') +
-    (s.buffer && s.buffer.byteLength ? ' · ready for auto-sync' : ' · re-import needed for auto-sync');
+    ' · ready for auto-sync';
 }
 
 function readBlobAsArrayBuffer(blob, onProgress) {
@@ -743,6 +743,42 @@ async function getCachedArrayBuffer(fileState, onStatus) {
   return getWorkingArrayBuffer(fileState, onStatus);
 }
 
+/** Rebuild import ArrayBuffer from the in-memory Blob if it was dropped (e.g. after reload). */
+async function ensureImportBuffer(id, onStatus) {
+  const s = states[id];
+  if (s?.buffer && s.buffer.byteLength) return s.buffer;
+  if (!s?.file) throw new Error('Video ' + id.toUpperCase() + ' is not loaded.');
+  if (onStatus) onStatus('Rebuilding memory buffer for Video ' + id.toUpperCase() + '…');
+  const ab = await readBlobAsArrayBuffer(s.file, pct => {
+    if (onStatus) onStatus('Rebuilding Video ' + id.toUpperCase() + '… ' + pct + '%');
+  });
+  s.buffer = ab;
+  s.bufferPromise = Promise.resolve(ab);
+  updateFileInfo(id);
+  return ab;
+}
+
+async function ensureBothImportBuffers(onStatus) {
+  // Rebuild one at a time; free the other buffer while reading to limit peak memory.
+  for (const id of ['a', 'b']) {
+    if (states[id]?.buffer?.byteLength) continue;
+    const other = id === 'a' ? 'b' : 'a';
+    const saved = states[other].buffer;
+    states[other].buffer = null;
+    states[other].bufferPromise = null;
+    await yieldToBrowser(40);
+    try {
+      await ensureImportBuffer(id, onStatus);
+    } finally {
+      if (saved && saved.byteLength) {
+        states[other].buffer = saved;
+        states[other].bufferPromise = Promise.resolve(saved);
+      }
+    }
+    await yieldToBrowser(80);
+  }
+}
+
 function yieldToBrowser(ms = 40) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -877,7 +913,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.42 diagnostic',
+    'ScopeCam Editor v0.43 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -914,7 +950,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.42-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.43-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2439,19 +2475,26 @@ $('autoSync').onclick = async () => {
     updateFileInfo('b');
     return;
   }
-  if (!states.a.buffer?.byteLength || !states.b.buffer?.byteLength) {
-    status.textContent = 'Import buffers missing. Re-import both videos on this build, wait for “ready for auto-sync”, then try again.';
-    return;
-  }
   const windowSeconds = Math.max(5, Math.min(90, Number($('autoSyncWindow').value) || 30));
   const btn = $('autoSync');
   btn.disabled = true;
   va.pause();
   vb.pause();
-  status.textContent = 'Pausing previews for audio analysis (files stay in memory)…';
+  status.textContent = 'Preparing clips for audio analysis…';
   const endSync = beginSuppressFileChanges();
   try {
     sessionStorage.setItem('scopecam-last-autosync', 'started:' + Date.now());
+    try {
+      await ensureBothImportBuffers(msg => { status.textContent = msg; });
+    } catch (bufErr) {
+      throw new Error(
+        'Could not rebuild import buffers (' + (bufErr.message || bufErr) + '). ' +
+        'Re-import both videos, keep other Safari tabs closed, then try Auto-sync again.'
+      );
+    }
+    if (!states.a.buffer?.byteLength || !states.b.buffer?.byteLength) {
+      throw new Error('Import buffers still missing after rebuild. Please re-import both videos.');
+    }
     detachPreviewDecoders();
     updateFileInfo('a', 'Paused for audio analysis — file still loaded.');
     updateFileInfo('b', 'Paused for audio analysis — file still loaded.');
