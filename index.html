@@ -265,13 +265,34 @@ progress{width:100%;margin-top:8px}
 }
 .export-dock a#downloadExport[hidden]{display:none !important}
 
+
+.media-slot{
+  display:grid;
+  grid-template-columns:72px 1fr;
+  gap:12px;
+  align-items:stretch;
+}
+.media-thumb{
+  width:72px;height:96px;border-radius:10px;overflow:hidden;
+  background:#080a0c;border:1px solid var(--line);
+  display:flex;align-items:center;justify-content:center;
+  color:var(--muted);font-size:11px;font-weight:650;text-align:center;padding:6px;
+}
+.media-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.media-slot-body{display:flex;flex-direction:column;justify-content:space-between;gap:10px;min-width:0}
+.tip{
+  margin:10px 0 0;padding:10px 12px;border-radius:10px;
+  background:rgba(255,255,255,.04);border:1px solid var(--line);
+  color:var(--muted);font-size:12px;
+}
+
 </style>
 </head>
 <body>
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor</p>
+    <p>Split-screen editor · v0.46</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -313,7 +334,7 @@ progress{width:100%;margin-top:8px}
         <label class="grow" style="margin:0">Audio
           <select id="audio">
             <option value="none">Both muted</option>
-            <option value="a">Top only</option>
+            <option value="a" selected>Top only</option>
             <option value="b">Bottom only</option>
           </select>
         </label>
@@ -350,24 +371,30 @@ progress{width:100%;margin-top:8px}
     </div>
     <div class="media-grid" id="imports">
       <div class="media-slot" id="slotA">
-        <div>
-          <div class="slot-label">Top · Video A</div>
-          <p id="aInfo" class="slot-meta file-info" role="status">No file selected.</p>
+        <div class="media-thumb" id="thumbA" aria-hidden="true">Top</div>
+        <div class="media-slot-body">
+          <div>
+            <div class="slot-label">Top · Video A</div>
+            <p id="aInfo" class="slot-meta file-info" role="status">No file selected.</p>
+          </div>
+          <div class="slot-actions">
+            <button type="button" class="secondary" id="pickA">Choose file</button>
+          </div>
+          <input id="a" type="file" accept="video/*,.mov,.mp4">
         </div>
-        <div class="slot-actions">
-          <button type="button" class="secondary" id="pickA">Choose file</button>
-        </div>
-        <input id="a" type="file" accept="video/*,.mov,.mp4">
       </div>
       <div class="media-slot" id="slotB">
-        <div>
-          <div class="slot-label">Bottom · Video B</div>
-          <p id="bInfo" class="slot-meta file-info" role="status">No file selected.</p>
+        <div class="media-thumb" id="thumbB" aria-hidden="true">Bottom</div>
+        <div class="media-slot-body">
+          <div>
+            <div class="slot-label">Bottom · Video B</div>
+            <p id="bInfo" class="slot-meta file-info" role="status">No file selected.</p>
+          </div>
+          <div class="slot-actions">
+            <button type="button" class="secondary" id="pickB">Choose file</button>
+          </div>
+          <input id="b" type="file" accept="video/*,.mov,.mp4">
         </div>
-        <div class="slot-actions">
-          <button type="button" class="secondary" id="pickB">Choose file</button>
-        </div>
-        <input id="b" type="file" accept="video/*,.mov,.mp4">
       </div>
     </div>
   </section>
@@ -378,6 +405,7 @@ progress{width:100%;margin-top:8px}
     <div class="panel-actions">
       <button type="button" id="autoSync">Auto-sync from audio</button>
     </div>
+    <p class="tip">Tip: close other Safari tabs before syncing large iPhone videos.</p>
     <p id="autoSyncStatus" role="status"></p>
     <details class="advanced">
       <summary>Auto-sync options</summary>
@@ -436,16 +464,19 @@ progress{width:100%;margin-top:8px}
       <button type="button" class="secondary" id="swap">Swap top / bottom</button>
       <button type="button" class="ghost" id="resetFrame">Reset framing</button>
     </div>
-    <div class="framing">
-      <h3>Top framing</h3>
-      <label>Zoom <output id="zoomAVal"></output><input id="zoomA" type="range" min="1" max="3" step="0.05" value="1"></label>
-      <label>Horizontal <output id="xAVal"></output><input id="xA" type="range" min="-50" max="50" step="1" value="0"></label>
-      <label>Vertical <output id="yAVal"></output><input id="yA" type="range" min="-50" max="50" step="1" value="0"></label>
-      <h3>Bottom framing</h3>
-      <label>Zoom <output id="zoomBVal"></output><input id="zoomB" type="range" min="1" max="3" step="0.05" value="1"></label>
-      <label>Horizontal <output id="xBVal"></output><input id="xB" type="range" min="-50" max="50" step="1" value="0"></label>
-      <label>Vertical <output id="yBVal"></output><input id="yB" type="range" min="-50" max="50" step="1" value="0"></label>
-    </div>
+    <details class="advanced">
+      <summary>More framing</summary>
+      <div class="framing">
+        <h3>Top framing</h3>
+        <label>Zoom <output id="zoomAVal"></output><input id="zoomA" type="range" min="1" max="3" step="0.05" value="1"></label>
+        <label>Horizontal <output id="xAVal"></output><input id="xA" type="range" min="-50" max="50" step="1" value="0"></label>
+        <label>Vertical <output id="yAVal"></output><input id="yA" type="range" min="-50" max="50" step="1" value="0"></label>
+        <h3>Bottom framing</h3>
+        <label>Zoom <output id="zoomBVal"></output><input id="zoomB" type="range" min="1" max="3" step="0.05" value="1"></label>
+        <label>Horizontal <output id="xBVal"></output><input id="xB" type="range" min="-50" max="50" step="1" value="0"></label>
+        <label>Vertical <output id="yBVal"></output><input id="yB" type="range" min="-50" max="50" step="1" value="0"></label>
+      </div>
+    </details>
   </section>
 
   <section id="panelText" class="tool-panel" data-tool-panel hidden>
@@ -471,10 +502,13 @@ progress{width:100%;margin-top:8px}
           <button type="button" class="ghost" id="captionReset">Reset position</button>
         </div>
         <label><input type="checkbox" id="captionVisible" checked> Show timed captions</label>
-        <label>Caption horizontal (%) <input id="captionX" type="range" min="0" max="100" value="50"></label>
-        <label>Caption vertical (%) <input id="captionY" type="range" min="0" max="100" value="97"></label>
         <div id="captionList"></div>
         <p id="captionStatus" role="status"></p>
+        <details class="advanced">
+          <summary>More caption position</summary>
+          <label>Caption horizontal (%) <input id="captionX" type="range" min="0" max="100" value="50"></label>
+          <label>Caption vertical (%) <input id="captionY" type="range" min="0" max="100" value="97"></label>
+        </details>
       </fieldset>
       <fieldset>
         <legend>Title</legend>
@@ -522,11 +556,11 @@ progress{width:100%;margin-top:8px}
         </label>
         <label>Text <input type="text" id="ov_three_text" maxlength="80" value=""></label>
       </fieldset>
-      <label>Border color <input type="color" id="ovBorder" value="#16a7ff"></label>
-      <label>Text color <input type="color" id="ovText" value="#ffffff"></label>
-      <label>Background opacity <input type="range" id="ovOpacity" min="0" max="1" step="0.05" value="0.9"></label>
       <details class="advanced">
-        <summary>Advanced styling</summary>
+        <summary>More styling</summary>
+        <label>Border color <input type="color" id="ovBorder" value="#16a7ff"></label>
+        <label>Text color <input type="color" id="ovText" value="#ffffff"></label>
+        <label>Background opacity <input type="range" id="ovOpacity" min="0" max="1" step="0.05" value="0.9"></label>
         <label>Font size <input id="ovFont" type="range" min="0.6" max="1.6" step="0.05" value="1"></label>
         <label>Border thickness <input id="ovStroke" type="range" min="0" max="8" step="1" value="3"></label>
         <label>Panel width <input id="ovWidth" type="range" min="40" max="96" value="93"></label>
@@ -656,6 +690,7 @@ function updateFileInfo(id, extra) {
   }
   if (!s?.file) {
     info.textContent = 'No file selected.';
+    if (typeof clearMediaThumb === 'function') clearMediaThumb(id);
     if (typeof syncMediaSlotClasses === 'function') syncMediaSlotClasses();
     return;
   }
@@ -897,6 +932,7 @@ async function restoreClipFromSession(id) {
     rememberClipMeta(id);
   } catch (e) {}
   updateFileInfo(id);
+  updateMediaThumb(id);
   return true;
 }
 
@@ -983,11 +1019,14 @@ async function loadImportFromPicker(id, picked) {
     s.videoHeight = 0;
     s.events = [];
     s.played = false;
+    clearMediaThumb(id);
     // Real new import for this slot — reset shared sync points once.
     offsetA = offsetB = 0;
     $('offsetA').value = 0;
     $('offsetB').value = 0;
     $('offsetStatus').textContent = 'Start points reset.';
+    hideSyncChip();
+    lastAutoSyncResult = '';
     updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… 0%`);
 
     const ab = await readBlobAsArrayBuffer(picked, pct => {
@@ -1011,6 +1050,7 @@ async function loadImportFromPicker(id, picked) {
       updateFileInfo(id, `Loaded “${name}” (${formatBytes(size)}) — preview metadata unavailable (${e.message || e}). Auto-sync may still work.`);
       await repairSiblingPreviews(id);
       persistClip(id);
+      updateMediaThumb(id);
       return;
     }
     layout();
@@ -1020,6 +1060,7 @@ async function loadImportFromPicker(id, picked) {
     layout();
     updateFileInfo(id);
     persistClip(id);
+    updateMediaThumb(id);
   } finally {
     endSuppress();
   }
@@ -1222,7 +1263,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.45 diagnostic',
+    'ScopeCam Editor v0.46 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1259,7 +1300,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.45-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.46-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1573,6 +1614,78 @@ updateOnboarding();
 
 $('pickA').onclick = () => $('a').click();
 $('pickB').onclick = () => $('b').click();
+
+function clearMediaThumb(id) {
+  const thumb = $('thumb' + id.toUpperCase());
+  if (!thumb) return;
+  thumb.innerHTML = id === 'a' ? 'Top' : 'Bottom';
+}
+
+function setMediaThumbFromDataUrl(id, dataUrl) {
+  const thumb = $('thumb' + id.toUpperCase());
+  if (!thumb || !dataUrl) return;
+  thumb.innerHTML = '';
+  const img = document.createElement('img');
+  img.alt = id === 'a' ? 'Top clip thumbnail' : 'Bottom clip thumbnail';
+  img.src = dataUrl;
+  thumb.appendChild(img);
+}
+
+async function updateMediaThumb(id) {
+  const s = states[id];
+  const thumb = $('thumb' + id.toUpperCase());
+  if (!thumb) return;
+  if (!s?.file || !s?.url) {
+    clearMediaThumb(id);
+    return;
+  }
+  try {
+    const probe = document.createElement('video');
+    probe.muted = true;
+    probe.playsInline = true;
+    probe.setAttribute('playsinline', '');
+    probe.preload = 'metadata';
+    probe.src = s.url;
+    await waitForMediaMetadata(probe);
+    const dur = Number.isFinite(probe.duration) ? probe.duration : 0;
+    const seekTo = dur > 0.4 ? Math.min(0.25, dur * 0.05) : 0;
+    if (seekTo > 0) {
+      await new Promise((resolve, reject) => {
+        const onSeeked = () => {
+          probe.removeEventListener('seeked', onSeeked);
+          probe.removeEventListener('error', onErr);
+          resolve();
+        };
+        const onErr = () => {
+          probe.removeEventListener('seeked', onSeeked);
+          probe.removeEventListener('error', onErr);
+          reject(new Error('thumbnail seek failed'));
+        };
+        probe.addEventListener('seeked', onSeeked);
+        probe.addEventListener('error', onErr);
+        try { probe.currentTime = seekTo; } catch (e) { reject(e); }
+      });
+    }
+    const w = probe.videoWidth || 72;
+    const h = probe.videoHeight || 96;
+    if (!w || !h) {
+      clearMediaThumb(id);
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    const maxW = 144;
+    const scale = Math.min(1, maxW / w);
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(probe, 0, 0, canvas.width, canvas.height);
+    setMediaThumbFromDataUrl(id, canvas.toDataURL('image/jpeg', 0.72));
+    probe.removeAttribute('src');
+    try { probe.load(); } catch (e) {}
+  } catch (e) {
+    clearMediaThumb(id);
+  }
+}
 
 function syncMediaSlotClasses() {
   const slotA = $('slotA');
