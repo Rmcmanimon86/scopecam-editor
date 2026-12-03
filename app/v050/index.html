@@ -2547,7 +2547,8 @@ function applyOffsets(a, b) {
   $('offsetA').value = a;
   $('offsetB').value = b;
   try { seekProject(0); } catch (e) {}
-  updateTrim(true);
+  // Preserve Mark In/Out across offset changes / reloads; only Reset clears trim.
+  updateTrim(false);
   refreshTimeline();
   estimate();
   refreshOverlay();
@@ -2556,7 +2557,12 @@ function applyOffsets(a, b) {
   return true;
 }
 $('applyOffsets').onclick = () => applyOffsets(Number($('offsetA').value), Number($('offsetB').value));
-$('resetOffsets').onclick = () => applyOffsets(0, 0);
+$('resetOffsets').onclick = () => {
+  applyOffsets(0, 0);
+  updateTrim(true);
+  estimate();
+  persistEditSettings();
+};
 
 // Offset reset happens inside loadImportFromPicker for real new imports only.
 // Do not clear auto-sync status on spurious iOS file-input change echoes.
