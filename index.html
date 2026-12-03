@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.41</title>
+<title>ScopeCam Editor v0.42</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.41-STABLE</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.42-STABLE · LOWER MEMORY SYNC</div>
 
-<h1>ScopeCam Editor <small>v0.41</small></h1>
+<h1>ScopeCam Editor <small>v0.42</small></h1>
 <p>Two cameras. One seamless video. <small style="color:#a7c5b0">(Stable sync: keeps clips in memory, no IndexedDB parking)</small></p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -102,7 +102,7 @@ button,select{touch-action:manipulation}
       <summary>Automatic synchronization (audio)</summary>
       <p>Compares the two audio tracks and finds the best alignment. It trims the earlier-starting recording so both begin on the same moment, then resets the export trim range to the shared overlap. iPhone .mov files are handled by demuxing the AAC audio track when the browser cannot decode the container directly.</p>
       <label>Max search window (seconds)
-        <input id="autoSyncWindow" type="number" min="5" max="120" step="1" value="45">
+        <input id="autoSyncWindow" type="number" min="5" max="90" step="1" value="30">
       </label>
       <button id="autoSync">Auto-sync from audio</button>
       <p id="autoSyncStatus" role="status"></p>
@@ -506,10 +506,12 @@ const SESSION_FLAG = 'scopecam-session-active';
 
 function openSessionDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(SESSION_DB, 1);
+    // v2 clears older large-blob session rows that caused bogus “restored after reload” states.
+    const req = indexedDB.open(SESSION_DB, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(SESSION_STORE)) db.createObjectStore(SESSION_STORE);
+      if (db.objectStoreNames.contains(SESSION_STORE)) db.deleteObjectStore(SESSION_STORE);
+      db.createObjectStore(SESSION_STORE);
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
@@ -520,8 +522,8 @@ async function persistClip(id) {
   const s = states[id];
   if (!s?.file) return;
   // Safari can invalidate live large Blobs when they are written to IndexedDB.
+  // Do not set SESSION_FLAG here — nothing durable was saved for large clips.
   if ((s.file.size || 0) > 48 * 1048576) {
-    sessionStorage.setItem(SESSION_FLAG, '1');
     return;
   }
   try {
@@ -593,19 +595,23 @@ async function maybeRestoreSession() {
   if (sessionStorage.getItem(SESSION_FLAG) !== '1') return;
   if (states.a.file || states.b.file) return;
   const status = $('autoSyncStatus');
-  if (status) status.textContent = 'Safari reloaded the page (often low memory). Restoring your clips…';
+  if (status) status.textContent = 'Checking for a saved session…';
   let ok = false;
   try {
     ok = (await restoreClipFromSession('a')) || ok;
     ok = (await restoreClipFromSession('b')) || ok;
     layout();
     if (status) {
-      status.textContent = ok
-        ? 'Clips restored after a page reload. You can run Auto-sync again.'
-        : 'Could not restore clips after reload. Please import them again.';
+      if (ok) {
+        status.textContent = 'Safari reloaded (usually low memory). Clips came back, but re-import if Auto-sync says buffers are missing.';
+      } else {
+        sessionStorage.removeItem(SESSION_FLAG);
+        status.textContent = 'Safari reloaded (usually low memory). Please import both videos again, then Auto-sync.';
+      }
     }
   } catch (e) {
-    if (status) status.textContent = 'Restore failed: ' + (e.message || e) + '. Please import again.';
+    sessionStorage.removeItem(SESSION_FLAG);
+    if (status) status.textContent = 'Please import both videos again (' + (e.message || e) + ').';
   }
 }
 
@@ -710,7 +716,7 @@ async function loadImportFromPicker(id, picked) {
   }
 }
 
-/** Working ArrayBuffer for demux/decode. Prefer import-time buffer (Safari-safe). */
+/** Return the import-time master buffer (no full-file slice — that OOMs iPhone). */
 async function getWorkingArrayBuffer(fileState, onStatus) {
   const name = (fileState && fileState.file && fileState.file.name) || 'video';
   if (!fileState || (!fileState.file && !fileState.buffer)) {
@@ -718,12 +724,14 @@ async function getWorkingArrayBuffer(fileState, onStatus) {
   }
   if (fileState.buffer && typeof fileState.buffer.byteLength === 'number' && fileState.buffer.byteLength > 0) {
     if (onStatus) onStatus('Preparing “' + name + '” for audio analysis…');
-    // Keep master buffer. MP4Box may detach the copy we hand it.
-    return fileState.buffer.slice(0);
+    return fileState.buffer;
   }
   if (onStatus) onStatus('Reading “' + name + '” for audio analysis…');
   try {
-    return await readBlobAsArrayBuffer(fileState.file);
+    const ab = await readBlobAsArrayBuffer(fileState.file);
+    fileState.buffer = ab;
+    fileState.bufferPromise = Promise.resolve(ab);
+    return ab;
   } catch (e) {
     throw new Error(
       'Could not read “' + name + '” (' + ((e && e.message) || e) + '). Re-import the clip.'
@@ -869,7 +877,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.41 diagnostic',
+    'ScopeCam Editor v0.42 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -906,7 +914,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.41-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.42-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1868,9 +1876,8 @@ async function extractAacAdtsFromContainer(file, maxSeconds, preloadedBuffer) {
       'Missing in-memory buffer for demux of “' + ((file && file.name) || 'video') + '”.'
     );
   }
-  // getCachedArrayBuffer already returned a fresh slice; do not copy again.
+  // Master import buffer — append in chunks (never buffer.slice(0) of the whole file).
   const buffer = preloadedBuffer;
-  buffer.fileStart = 0;
 
   return new Promise((resolve, reject) => {
     const mp4 = MP4Box.createFile();
@@ -1953,12 +1960,34 @@ async function extractAacAdtsFromContainer(file, maxSeconds, preloadedBuffer) {
     };
 
     try {
-      mp4.appendBuffer(buffer);
-      mp4.flush();
-      // Samples are usually emitted during append/flush; finalize shortly after.
-      setTimeout(() => {
-        if (!settled) finish();
-      }, 100);
+      // Feed MP4Box in small copies so the master import buffer is never detached/duplicated whole.
+      const CHUNK = 1024 * 1024;
+      let offset = 0;
+      const total = buffer.byteLength;
+      const pump = () => {
+        if (settled) return;
+        try {
+          if (reachedEnd || offset >= total) {
+            try { mp4.flush(); } catch (e) {}
+            setTimeout(() => { if (!settled) finish(); }, 60);
+            return;
+          }
+          const end = Math.min(offset + CHUNK, total);
+          const chunk = buffer.slice(offset, end);
+          chunk.fileStart = offset;
+          offset = end;
+          mp4.appendBuffer(chunk);
+          if (reachedEnd) {
+            try { mp4.stop(); } catch (e) {}
+            finish();
+            return;
+          }
+          setTimeout(pump, 0);
+        } catch (e) {
+          fail(e);
+        }
+      };
+      pump();
     } catch (e) {
       fail(e);
     }
@@ -2303,14 +2332,33 @@ async function envelopeFromClip(fileState, windowSeconds, onStatus, label) {
 }
 
 async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
-  // Never park into IndexedDB — that deleted clips on Safari ("object can not be found").
-  // Decoders are already detached; analyze one clip at a time from import buffers.
+  // Never park into IndexedDB. Temporarily drop the other clip's ArrayBuffer so Safari
+  // is less likely to reload the tab, but keep both Blobs/URLs so previews can return.
+  async function withSiblingBufferReleased(keepId, fn) {
+    const other = keepId === 'a' ? 'b' : 'a';
+    const saved = states[other].buffer;
+    states[other].buffer = null;
+    states[other].bufferPromise = null;
+    await yieldToBrowser(40);
+    try {
+      return await fn();
+    } finally {
+      if (saved && saved.byteLength) {
+        states[other].buffer = saved;
+        states[other].bufferPromise = Promise.resolve(saved);
+      }
+    }
+  }
+
   if (onStatus) onStatus('Analyzing Video A audio…');
-  await yieldToBrowser(80);
-  const packA = await envelopeFromClip(states.a, windowSeconds, onStatus, 'Video A');
-  if (onStatus) onStatus('Analyzing Video B audio…');
+  const packA = await withSiblingBufferReleased('a', () =>
+    envelopeFromClip(states.a, windowSeconds, onStatus, 'Video A')
+  );
   await yieldToBrowser(120);
-  const packB = await envelopeFromClip(states.b, windowSeconds, onStatus, 'Video B');
+  if (onStatus) onStatus('Analyzing Video B audio…');
+  const packB = await withSiblingBufferReleased('b', () =>
+    envelopeFromClip(states.b, windowSeconds, onStatus, 'Video B')
+  );
 
   if (packA.energy < 0.005 || packB.energy < 0.005) {
     throw new Error('One or both clips have little/no usable audio. Try manual sync or record with audio.');
@@ -2395,7 +2443,7 @@ $('autoSync').onclick = async () => {
     status.textContent = 'Import buffers missing. Re-import both videos on this build, wait for “ready for auto-sync”, then try again.';
     return;
   }
-  const windowSeconds = Math.max(5, Math.min(120, Number($('autoSyncWindow').value) || 45));
+  const windowSeconds = Math.max(5, Math.min(90, Number($('autoSyncWindow').value) || 30));
   const btn = $('autoSync');
   btn.disabled = true;
   va.pause();
