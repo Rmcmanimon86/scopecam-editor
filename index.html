@@ -221,6 +221,50 @@ details.advanced summary::-webkit-details-marker{display:none}
 #savedPreview{max-width:360px;margin:16px auto;aspect-ratio:9/16;object-fit:contain;display:block;width:100%;background:#000;border-radius:12px}
 #autoSyncStatus,#offsetStatus,#trimInfo,#exportStatus,#ovStatus,#captionStatus,#savedStatus,#status{min-height:1.2em;color:var(--muted);font-size:13px}
 progress{width:100%;margin-top:8px}
+
+.onboarding{
+  background:rgba(125,186,149,.08);
+  border:1px solid rgba(125,186,149,.22);
+  border-radius:12px;
+  padding:12px 14px;
+  margin-bottom:12px;
+}
+.onboarding h3{margin:0 0 8px;font:650 .9rem Sora,Manrope,sans-serif;color:var(--text)}
+.onboarding ol{margin:0;padding-left:1.2rem;color:var(--muted);font-size:13px}
+.onboarding li{margin:4px 0}
+.onboarding li.done{color:var(--accent);text-decoration:line-through;opacity:.85}
+.sync-chip{
+  position:absolute;left:10px;right:10px;top:10px;z-index:5;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  background:rgba(12,18,14,.92);border:1px solid rgba(125,186,149,.45);
+  color:var(--text);border-radius:999px;padding:8px 10px 8px 12px;
+  font-size:12px;font-weight:650;backdrop-filter:blur(8px);
+  box-shadow:0 8px 24px rgba(0,0,0,.35);
+}
+.sync-chip[hidden]{display:none !important}
+.sync-chip button{
+  background:transparent;color:var(--muted);border:0;padding:4px 8px;border-radius:999px;font-size:12px;
+}
+#previewDock{position:relative}
+#preview.exporting #previewDock::after{
+  content:"";position:absolute;inset:0;background:rgba(0,0,0,.45);pointer-events:none;z-index:4;
+}
+.export-dock-inner{flex-wrap:wrap}
+.export-dock .dock-busy,.export-dock .dock-done{
+  display:flex;align-items:center;gap:8px;flex:1;min-width:0;
+}
+.export-dock .dock-busy{flex:1}
+.export-dock progress{flex:1;min-width:80px;margin:0}
+.export-dock .dock-pct{
+  min-width:2.5rem;text-align:right;font-size:12px;font-weight:700;color:var(--accent);
+}
+.export-dock a#downloadExport{
+  display:inline-flex;align-items:center;justify-content:center;
+  background:var(--accent);color:var(--accent-ink);text-decoration:none;
+  border-radius:10px;padding:11px 14px;font-weight:650;
+}
+.export-dock a#downloadExport[hidden]{display:none !important}
+
 </style>
 </head>
 <body>
@@ -256,6 +300,10 @@ progress{width:100%;margin-top:8px}
       </div>
     </div>
     <div id="previewDock">
+      <div id="syncChip" class="sync-chip" hidden role="status">
+        <span id="syncChipText">Synced</span>
+        <button type="button" id="syncChipDismiss" aria-label="Dismiss">Dismiss</button>
+      </div>
       <div id="stage"></div>
     </div>
     <div class="transport">
@@ -291,6 +339,15 @@ progress{width:100%;margin-top:8px}
   <section id="panelMedia" class="tool-panel" data-tool-panel>
     <h2>Media</h2>
     <p class="panel-lead">Import your scope cam and secondary clip.</p>
+    <div class="onboarding" id="onboarding">
+      <h3>Quick start</h3>
+      <ol>
+        <li id="stepAddTop">Add Top clip</li>
+        <li id="stepAddBottom">Add Bottom clip</li>
+        <li id="stepSync">Auto-sync</li>
+        <li id="stepExport">Export</li>
+      </ol>
+    </div>
     <div class="media-grid" id="imports">
       <div class="media-slot" id="slotA">
         <div>
@@ -502,7 +559,7 @@ progress{width:100%;margin-top:8px}
 
   <section id="panelExport" class="tool-panel" data-tool-panel hidden>
     <h2>Export</h2>
-    <p class="panel-lead">Keep this page visible while exporting.</p>
+    <p class="panel-lead">Keep this page visible while exporting. Use the bar at the bottom to export, download, or save.</p>
     <label>Resolution
       <select id="resolution">
         <option value="1080">1080 × 1920</option>
@@ -510,13 +567,8 @@ progress{width:100%;margin-top:8px}
       </select>
     </label>
     <p id="estimate"></p>
-    <progress id="exportProgress" max="1" value="0"></progress>
+    <progress id="exportProgress" max="1" value="0" hidden></progress>
     <p id="exportStatus" role="status"></p>
-    <div class="panel-actions">
-      <a id="downloadExport" hidden>Download file</a>
-      <button id="saveToLibrary" type="button" class="secondary" hidden>Save to library</button>
-      <button id="cancelExport" class="ghost" disabled>Cancel</button>
-    </div>
   </section>
 </div>
 
@@ -554,6 +606,16 @@ progress{width:100%;margin-top:8px}
 <div class="export-dock" id="exportDock">
   <div class="export-dock-inner">
     <button type="button" id="export">Export 9:16</button>
+    <div class="dock-busy" id="exportDockBusy" hidden>
+      <progress id="exportDockProgress" max="1" value="0"></progress>
+      <span class="dock-pct" id="exportDockPct">0%</span>
+      <button type="button" class="ghost" id="cancelExport" disabled>Cancel</button>
+    </div>
+    <div class="dock-done" id="exportDockDone" hidden>
+      <a id="downloadExport" hidden>Download</a>
+      <button id="saveToLibrary" type="button" class="secondary" hidden>Save</button>
+      <button type="button" class="ghost" id="exportDockReset">Done</button>
+    </div>
   </div>
 </div>
 
@@ -1160,7 +1222,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.44 diagnostic',
+    'ScopeCam Editor v0.45 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1197,7 +1259,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.44-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.45-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1507,6 +1569,7 @@ document.querySelectorAll('.tool-tab').forEach(btn => {
   btn.addEventListener('click', () => setToolPanel(btn.dataset.panel));
 });
 setToolPanel('panelMedia');
+updateOnboarding();
 
 $('pickA').onclick = () => $('a').click();
 $('pickB').onclick = () => $('b').click();
@@ -1516,7 +1579,64 @@ function syncMediaSlotClasses() {
   const slotB = $('slotB');
   if (slotA) slotA.classList.toggle('has-file', !!(states.a && states.a.file));
   if (slotB) slotB.classList.toggle('has-file', !!(states.b && states.b.file));
+  updateOnboarding();
 }
+
+function updateOnboarding() {
+  const box = $('onboarding');
+  if (!box) return;
+  const hasA = !!(states.a && states.a.file);
+  const hasB = !!(states.b && states.b.file);
+  const synced = !!(lastAutoSyncResult && String(lastAutoSyncResult).startsWith('Synced:'));
+  const exported = !!lastExportBlob;
+  const step = (id, done) => {
+    const el = $(id);
+    if (el) el.classList.toggle('done', !!done);
+  };
+  step('stepAddTop', hasA);
+  step('stepAddBottom', hasB);
+  step('stepSync', synced);
+  step('stepExport', exported);
+  // Hide once the user is clearly in the workflow with both clips.
+  box.hidden = hasA && hasB && synced;
+}
+
+function showSyncChip(message) {
+  const chip = $('syncChip');
+  const text = $('syncChipText');
+  if (!chip || !text) return;
+  text.textContent = message;
+  chip.hidden = false;
+}
+
+function hideSyncChip() {
+  const chip = $('syncChip');
+  if (chip) chip.hidden = true;
+}
+
+function setExportDockMode(mode) {
+  const exportBtn = $('export');
+  const busy = $('exportDockBusy');
+  const done = $('exportDockDone');
+  if (!exportBtn || !busy || !done) return;
+  const isIdle = mode === 'idle';
+  const isBusy = mode === 'busy';
+  const isDone = mode === 'done';
+  exportBtn.hidden = !isIdle;
+  busy.hidden = !isBusy;
+  done.hidden = !isDone;
+  const preview = $('preview');
+  if (preview) preview.classList.toggle('exporting', isBusy);
+}
+
+$('syncChipDismiss')?.addEventListener('click', hideSyncChip);
+$('exportDockReset')?.addEventListener('click', () => {
+  setExportDockMode('idle');
+  const link = $('downloadExport');
+  const saveBtn = $('saveToLibrary');
+  if (link) link.hidden = true;
+  if (saveBtn) saveBtn.hidden = true;
+});
 
 const menu = $('appMenu');
 $('menuButton').onclick = () => { menu.hidden = false; };
@@ -2811,8 +2931,13 @@ $('autoSync').onclick = async () => {
     lastAutoSyncResult = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. healthyA=${previewHealthy(va)} healthyB=${previewHealthy(vb)}`;
     sessionStorage.setItem('scopecam-last-autosync', lastAutoSyncResult);
     status.textContent = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. Review playback, then fine-tune manually if needed.`;
+    const chipLag = result.offsetA >= result.offsetB
+      ? `Synced · A trimmed ${Number(result.offsetA.toFixed(2))}s`
+      : `Synced · B trimmed ${Number(result.offsetB.toFixed(2))}s`;
+    showSyncChip(chipLag);
     updateFileInfo('a');
     updateFileInfo('b');
+    updateOnboarding();
   } catch (e) {
     try { await reattachPreviewDecoders(); } catch (reattachErr) {}
     try {
@@ -2822,8 +2947,10 @@ $('autoSync').onclick = async () => {
     lastAutoSyncResult = 'Auto-sync failed: ' + (e.message || e);
     sessionStorage.setItem('scopecam-last-autosync', lastAutoSyncResult);
     status.textContent = lastAutoSyncResult;
+    hideSyncChip();
     updateFileInfo('a');
     updateFileInfo('b');
+    updateOnboarding();
   } finally {
     endSync();
     btn.disabled = false;
@@ -2839,11 +2966,14 @@ $('cancelExport').onclick = () => {
 $('export').onclick = async () => {
   if (exporting) return;
   const status = $('exportStatus'), progress = $('exportProgress'), link = $('downloadExport');
+  const dockProgress = $('exportDockProgress');
+  const dockPct = $('exportDockPct');
   $('saveToLibrary').hidden = true;
   lastExportBlob = null;
   lastExportMeta = null;
   if (!duration()) {
     status.textContent = 'Choose both videos first.';
+    setToolPanel('panelMedia');
     return;
   }
   const [rangeStart, rangeEnd] = trimRange();
@@ -2911,6 +3041,9 @@ $('export').onclick = async () => {
   $('cancelExport').disabled = false;
   link.hidden = true;
   progress.value = 0;
+  if (dockProgress) dockProgress.value = 0;
+  if (dockPct) dockPct.textContent = '0%';
+  setExportDockMode('busy');
 
   try {
     status.textContent = 'Preparing export…';
@@ -2958,8 +3091,12 @@ $('export').onclick = async () => {
       }
       try {
         paint();
-        progress.value = Math.min(1, Math.max(0, projectTime(va) - rangeStart) / total);
-        status.textContent = 'Exporting ' + Math.round(progress.value * 100) + '%';
+        const pct = Math.min(1, Math.max(0, projectTime(va) - rangeStart) / total);
+        progress.value = pct;
+        if (dockProgress) dockProgress.value = pct;
+        const pctLabel = Math.round(pct * 100) + '%';
+        if (dockPct) dockPct.textContent = pctLabel;
+        status.textContent = 'Exporting ' + pctLabel;
         raf = requestAnimationFrame(frame);
       } catch (e) {
         failed = true;
@@ -2976,6 +3113,7 @@ $('export').onclick = async () => {
     await finished;
     if (cancelExport) {
       status.textContent = 'Export cancelled.';
+      setExportDockMode('idle');
       return;
     }
     if (failed || !chunks.length) throw Error('Export interrupted or empty. Keep the page visible.');
@@ -2987,6 +3125,8 @@ $('export').onclick = async () => {
     link.download = 'ScopeCam-export.' + (type.includes('mp4') ? 'mp4' : 'webm');
     link.hidden = false;
     progress.value = 1;
+    if (dockProgress) dockProgress.value = 1;
+    if (dockPct) dockPct.textContent = '100%';
     lastExportBlob = blob;
     lastExportMeta = {
       mimeType: type,
@@ -2996,23 +3136,26 @@ $('export').onclick = async () => {
     };
     const saveBtn = $('saveToLibrary');
     saveBtn.hidden = false;
+    setExportDockMode('done');
+    updateOnboarding();
     status.textContent = 'Export ready: ' + type + ' | ' + (blob.size / 1048576).toFixed(1) + ' MB. Saving to library…';
     try {
       const record = await saveExportToLibrary(blob, lastExportMeta);
       saveBtn.hidden = true;
       status.textContent = 'Export ready and saved to library: “' + record.name + '” (' +
-        (blob.size / 1048576).toFixed(1) + ' MB). Open the Saved tab or use Download file.';
+        (blob.size / 1048576).toFixed(1) + ' MB). Use Download below or open Saved.';
       refreshSavedList().catch(() => {});
     } catch (saveErr) {
       saveBtn.hidden = false;
       const quota = saveErr && saveErr.name === 'QuotaExceededError';
       status.textContent = 'Export ready (' + (blob.size / 1048576).toFixed(1) + ' MB), but library save failed. ' +
         (quota
-          ? 'Browser storage is full — download the file or free space in Saved, then tap Save to library.'
-          : ((saveErr.message || saveErr) + ' You can still download the file or tap Save to library.'));
+          ? 'Browser storage is full — download the file or free space in Saved, then tap Save.'
+          : ((saveErr.message || saveErr) + ' You can still download or tap Save.'));
     }
   } catch (e) {
     status.textContent = 'Export failed: ' + e.message;
+    setExportDockMode('idle');
   } finally {
     cancelAnimationFrame(raf);
     clearInterval(timer);
@@ -3028,7 +3171,12 @@ $('export').onclick = async () => {
     controls.forEach((x, i) => x.disabled = old[i]);
     $('cancelExport').disabled = true;
     exporting = false;
+    if (!lastExportBlob) setExportDockMode('idle');
+    else if ($('exportDockDone') && !$('exportDockDone').hidden) setExportDockMode('done');
+    const preview = $('preview');
+    if (preview && !exporting) preview.classList.toggle('exporting', false);
     refreshTimeline();
+    updateOnboarding();
   }
 };
 
