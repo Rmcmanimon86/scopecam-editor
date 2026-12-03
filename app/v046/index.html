@@ -183,6 +183,8 @@ details.advanced summary{
   cursor:pointer;color:var(--muted);font-size:13px;font-weight:600;list-style:none;
 }
 details.advanced summary::-webkit-details-marker{display:none}
+details.advanced summary::before{content:'▸ ';opacity:.7}
+details.advanced[open] summary::before{content:'▾ '}
 .framing h3{margin:14px 0 6px;font-size:14px;color:var(--text)}
 
 .export-dock{
@@ -1695,6 +1697,20 @@ function syncMediaSlotClasses() {
   updateOnboarding();
 }
 
+function updateTransportHint() {
+  const el = $('transport');
+  if (!el) return;
+  // Don't overwrite live play/pause status strings.
+  const live = /^(Top:|Both paused)/.test(el.textContent || '');
+  if (live) return;
+  const hasA = !!(states.a && states.a.file);
+  const hasB = !!(states.b && states.b.file);
+  if (!hasA && !hasB) el.textContent = 'Add two clips to begin.';
+  else if (!hasA) el.textContent = 'Add the Top clip to continue.';
+  else if (!hasB) el.textContent = 'Add the Bottom clip to continue.';
+  else el.textContent = 'Ready — open Sync to align, then Play.';
+}
+
 function updateOnboarding() {
   const box = $('onboarding');
   if (!box) return;
@@ -1712,6 +1728,7 @@ function updateOnboarding() {
   step('stepExport', exported);
   // Hide once the user is clearly in the workflow with both clips.
   box.hidden = hasA && hasB && synced;
+  updateTransportHint();
 }
 
 function showSyncChip(message) {
