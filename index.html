@@ -171,6 +171,21 @@ body.expanded .export-dock{display:none}
   background:rgba(255,196,92,.16);border:1px solid rgba(255,196,92,.4);
   color:var(--text);font-size:12px;font-weight:700;text-align:center;
 }
+.preset-grid{
+  display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 14px;
+}
+.preset-grid button{
+  margin:0;padding:12px 10px;text-align:left;line-height:1.25;
+  background:var(--surface-2);color:var(--text);border:1px solid var(--line);
+  border-radius:12px;font-weight:650;font-size:13px;
+}
+.preset-grid button small{
+  display:block;margin-top:3px;color:var(--muted);font-size:11px;font-weight:500;
+}
+.preset-grid button[aria-pressed="true"]{
+  background:rgba(125,186,149,.18);border-color:rgba(125,186,149,.55);color:var(--text);
+}
+#presetStatus{margin:0 0 12px;min-height:1.2em;color:var(--muted);font-size:12px}
 
 .tool-rail{
   display:flex;gap:6px;overflow-x:auto;padding:14px 0 8px;
@@ -333,7 +348,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.47</p>
+    <p>Split-screen editor · v0.48</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -491,32 +506,40 @@ progress{width:100%;margin-top:8px}
 
   <section id="panelLayout" class="tool-panel" data-tool-panel hidden>
     <h2>Layout</h2>
-    <p class="panel-lead">Split ratio, framing, and which clip sits on top.</p>
-    <label>Split
-      <select id="layout">
-        <option value="50">50 / 50</option>
-        <option value="60">60 / 40</option>
-        <option value="40">40 / 60</option>
-      </select>
-    </label>
-    <label>Top framing
-      <select id="fitA">
-        <option value="contain">Fit</option>
-        <option value="cover">Fill</option>
-      </select>
-    </label>
-    <label>Bottom framing
-      <select id="fitB">
-        <option value="contain">Fit</option>
-        <option value="cover">Fill</option>
-      </select>
-    </label>
-    <div class="panel-actions">
+    <p class="panel-lead">One-tap presets, then fine-tune if needed.</p>
+    <div class="preset-grid" id="layoutPresets" role="group" aria-label="Layout presets">
+      <button type="button" data-preset="scope-face" aria-pressed="false">Scope + Face<small>Top heavier · fill both</small></button>
+      <button type="button" data-preset="fifty" aria-pressed="false">50 / 50<small>Even split · fill both</small></button>
+      <button type="button" data-preset="top-heavy" aria-pressed="false">Top heavy<small>65 / 35 · scope focus</small></button>
+      <button type="button" data-preset="bottom-heavy" aria-pressed="false">Bottom heavy<small>40 / 60 · face focus</small></button>
+    </div>
+    <p id="presetStatus" role="status"></p>
+    <div class="panel-actions" style="margin-bottom:10px">
       <button type="button" class="secondary" id="swap">Swap top / bottom</button>
       <button type="button" class="ghost" id="resetFrame">Reset framing</button>
     </div>
     <details class="advanced">
-      <summary>More framing</summary>
+      <summary>Fine-tune split &amp; framing</summary>
+      <label>Split
+        <select id="layout">
+          <option value="50">50 / 50</option>
+          <option value="60">60 / 40</option>
+          <option value="65">65 / 35</option>
+          <option value="40">40 / 60</option>
+        </select>
+      </label>
+      <label>Top framing
+        <select id="fitA">
+          <option value="contain">Fit</option>
+          <option value="cover">Fill</option>
+        </select>
+      </label>
+      <label>Bottom framing
+        <select id="fitB">
+          <option value="contain">Fit</option>
+          <option value="cover">Fill</option>
+        </select>
+      </label>
       <div class="framing">
         <h3>Top framing</h3>
         <label>Zoom <output id="zoomAVal"></output><input id="zoomA" type="range" min="1" max="3" step="0.05" value="1"></label>
@@ -1316,7 +1339,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.47 diagnostic',
+    'ScopeCam Editor v0.48 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1353,7 +1376,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.47-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.48-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1849,6 +1872,88 @@ function framing(i) {
     y: Number($('y' + k).value)
   };
 }
+const LAYOUT_PRESETS = {
+  'scope-face': {
+    label: 'Scope + Face',
+    split: 60,
+    fitA: 'cover',
+    fitB: 'cover',
+    zoomA: 1.05,
+    zoomB: 1.15,
+    xA: 0,
+    yA: 0,
+    xB: 0,
+    yB: -8
+  },
+  fifty: {
+    label: '50 / 50',
+    split: 50,
+    fitA: 'cover',
+    fitB: 'cover',
+    zoomA: 1,
+    zoomB: 1,
+    xA: 0,
+    yA: 0,
+    xB: 0,
+    yB: 0
+  },
+  'top-heavy': {
+    label: 'Top heavy',
+    split: 65,
+    fitA: 'cover',
+    fitB: 'cover',
+    zoomA: 1.1,
+    zoomB: 1.05,
+    xA: 0,
+    yA: 0,
+    xB: 0,
+    yB: -4
+  },
+  'bottom-heavy': {
+    label: 'Bottom heavy',
+    split: 40,
+    fitA: 'cover',
+    fitB: 'cover',
+    zoomA: 1.05,
+    zoomB: 1.2,
+    xA: 0,
+    yA: 0,
+    xB: 0,
+    yB: -10
+  }
+};
+let activeLayoutPreset = '';
+function setPresetPressed(id) {
+  activeLayoutPreset = id || '';
+  document.querySelectorAll('#layoutPresets [data-preset]').forEach(btn => {
+    btn.setAttribute('aria-pressed', btn.dataset.preset === activeLayoutPreset ? 'true' : 'false');
+  });
+}
+function applyLayoutPreset(id) {
+  const preset = LAYOUT_PRESETS[id];
+  if (!preset) return;
+  const layoutEl = $('layout');
+  if (layoutEl && ![...layoutEl.options].some(o => o.value === String(preset.split))) {
+    const opt = document.createElement('option');
+    opt.value = String(preset.split);
+    opt.textContent = preset.split + ' / ' + (100 - preset.split);
+    layoutEl.appendChild(opt);
+  }
+  if (layoutEl) layoutEl.value = String(preset.split);
+  $('fitA').value = preset.fitA;
+  $('fitB').value = preset.fitB;
+  $('zoomA').value = preset.zoomA;
+  $('zoomB').value = preset.zoomB;
+  $('xA').value = preset.xA;
+  $('yA').value = preset.yA;
+  $('xB').value = preset.xB;
+  $('yB').value = preset.yB;
+  setPresetPressed(id);
+  const status = $('presetStatus');
+  if (status) status.textContent = 'Applied “' + preset.label + '”. Swap top/bottom if the face cam is on top.';
+  layout();
+  refreshOverlay();
+}
 function layout() {
   const n = Number($('layout').value);
   ordered().forEach((v, i) => {
@@ -1865,8 +1970,16 @@ function layout() {
   });
 }
 for (const id of ['layout', 'fitA', 'fitB', 'zoomA', 'zoomB', 'xA', 'xB', 'yA', 'yB']) {
-  $(id).addEventListener('input', layout);
+  $(id).addEventListener('input', () => {
+    setPresetPressed('');
+    const status = $('presetStatus');
+    if (status && status.textContent) status.textContent = 'Custom layout (preset cleared).';
+    layout();
+  });
 }
+document.querySelectorAll('#layoutPresets [data-preset]').forEach(btn => {
+  btn.addEventListener('click', () => applyLayoutPreset(btn.dataset.preset));
+});
 layout();
 $('swap').onclick = () => {
   va.pause();
@@ -1874,6 +1987,12 @@ $('swap').onclick = () => {
   swapped = !swapped;
   layout();
   audioMode();
+  const status = $('presetStatus');
+  if (status) {
+    status.textContent = swapped
+      ? 'Top/bottom swapped. Preset framing still applies to Video A / Video B slots.'
+      : 'Top/bottom order restored.';
+  }
 };
 $('resetFrame').onclick = () => {
   for (const k of ['A', 'B']) {
@@ -1882,7 +2001,12 @@ $('resetFrame').onclick = () => {
     $('y' + k).value = 0;
     $('fit' + k).value = 'contain';
   }
+  $('layout').value = '50';
+  setPresetPressed('');
+  const status = $('presetStatus');
+  if (status) status.textContent = 'Framing reset to Fit / 50-50.';
   layout();
+  refreshOverlay();
 };
 
 const overlayPreview = document.createElement('canvas');
