@@ -356,7 +356,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.49</p>
+    <p>Split-screen editor · v0.50</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -745,6 +745,7 @@ progress{width:100%;margin-top:8px}
   <div class="menu-card" role="dialog" aria-label="Menu">
     <button type="button" class="secondary" id="menuSaved">Saved exports</button>
     <button type="button" class="secondary" id="menuDiagnostics">Diagnostics</button>
+    <button type="button" class="secondary" id="menuClearEdit">Clear saved edit settings</button>
     <button type="button" class="ghost" id="menuClose">Close</button>
   </div>
 </div>
@@ -1034,12 +1035,19 @@ async function maybeRestoreSession() {
     ok = (await restoreClipFromSession('a')) || ok;
     ok = (await restoreClipFromSession('b')) || ok;
     layout();
-    if (status) {
-      if (ok) {
-        status.textContent = 'Safari reloaded (usually low memory). Clips came back, but re-import if Auto-sync says buffers are missing.';
-      } else {
-        sessionStorage.removeItem(SESSION_FLAG);
-        status.textContent = 'Safari reloaded (usually low memory). Please import both videos again, then Auto-sync.';
+    if (ok) {
+      reapplyEditAfterClipsReady();
+      if (status) {
+        status.textContent = editSettingsRestored
+          ? 'Safari reloaded. Clips and edit settings restored — re-import if Auto-sync says buffers are missing.'
+          : 'Safari reloaded (usually low memory). Clips came back, but re-import if Auto-sync says buffers are missing.';
+      }
+    } else {
+      sessionStorage.removeItem(SESSION_FLAG);
+      if (status) {
+        status.textContent = editSettingsRestored
+          ? 'Safari reloaded. Edit settings were kept — please import both videos again.'
+          : 'Safari reloaded (usually low memory). Please import both videos again, then Auto-sync.';
       }
     }
   } catch (e) {
@@ -1108,13 +1116,11 @@ async function loadImportFromPicker(id, picked) {
     s.events = [];
     s.played = false;
     clearMediaThumb(id);
-    // Real new import for this slot — reset shared sync points once.
-    offsetA = offsetB = 0;
-    $('offsetA').value = 0;
-    $('offsetB').value = 0;
-    $('offsetStatus').textContent = 'Start points reset.';
-    hideSyncChip();
-    lastAutoSyncResult = '';
+    // Keep sync/edit settings across re-import (common after iPhone reload).
+    // Explicit Reset controls still clear offsets / trim / framing.
+    if (offsetA || offsetB) {
+      $('offsetStatus').textContent = 'Keeping previous sync offsets — tap Reset under Manual sync if this is a new shoot.';
+    }
     updateFileInfo(id, `Importing “${name}” (${formatBytes(size)})… 0%`);
 
     const ab = await readBlobAsArrayBuffer(picked, pct => {
@@ -1139,6 +1145,8 @@ async function loadImportFromPicker(id, picked) {
       await repairSiblingPreviews(id);
       persistClip(id);
       updateMediaThumb(id);
+      reapplyEditAfterClipsReady();
+      persistEditSettings();
       return;
     }
     layout();
@@ -1149,6 +1157,8 @@ async function loadImportFromPicker(id, picked) {
     updateFileInfo(id);
     persistClip(id);
     updateMediaThumb(id);
+    reapplyEditAfterClipsReady();
+    persistEditSettings();
   } finally {
     endSuppress();
   }
@@ -1351,7 +1361,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.49 diagnostic',
+    'ScopeCam Editor v0.50 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1388,7 +1398,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.49-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.50-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2129,6 +2139,7 @@ $('swap').onclick = () => {
       ? 'Top/bottom swapped. Preset framing still applies to Video A / Video B slots.'
       : 'Top/bottom order restored.';
   }
+  persistEditSettings();
 };
 $('resetFrame').onclick = () => {
   for (const k of ['A', 'B']) {
@@ -2143,6 +2154,7 @@ $('resetFrame').onclick = () => {
   if (status) status.textContent = 'Framing reset to Fit / 50-50.';
   layout();
   refreshOverlay();
+  persistEditSettings();
 };
 
 const overlayPreview = document.createElement('canvas');
@@ -2292,6 +2304,7 @@ function renderCaptions() {
       captions.splice(i, 1);
       renderCaptions();
       refreshOverlay();
+      persistEditSettings();
     };
     row.append(b);
     el.append(row);
@@ -2311,6 +2324,7 @@ $('captionAdd').onclick = () => {
   $('captionStatus').textContent = 'Caption added.';
   renderCaptions();
   refreshOverlay();
+  persistEditSettings();
 };
 $('captionReset').onclick = () => {
   $('captionX').value = 50;
@@ -2423,26 +2437,57 @@ function updateTrimVisual() {
 }
 function updateTrim(reset = false) {
   const d = duration();
-  if (reset || d !== lastDuration) {
+  if (!d) {
+    // Don't clobber restored trim before both clips have a shared duration.
+    for (const id of ['trimStart', 'trimEnd']) {
+      $(id).disabled = true;
+    }
+    $('trimStart').value = Number.isFinite(trimA) ? trimA.toFixed(2) : '0.00';
+    $('trimEnd').value = Number.isFinite(trimB) ? trimB.toFixed(2) : '0.00';
+    $('trimInfo').textContent = Number.isFinite(trimB) && trimB > trimA
+      ? ('Saved trim: ' + trimA.toFixed(2) + '–' + trimB.toFixed(2) + ' s (waiting for clips)')
+      : 'Selected duration: 0.00 s';
+    updateTrimVisual();
+    document.querySelectorAll('.mark-in, .mark-out').forEach(btn => { btn.disabled = true; });
+    const resetBtn = $('resetTrim');
+    if (resetBtn) resetBtn.disabled = true;
+    return;
+  }
+  if (reset) {
     trimA = 0;
     trimB = d;
+    lastDuration = d;
+  } else if (d !== lastDuration) {
+    if (lastDuration > 0 && Number.isFinite(trimA) && Number.isFinite(trimB) && trimB > trimA) {
+      // Keep the user's trim across duration changes / re-import when possible.
+      const ratioA = trimA / lastDuration;
+      const ratioB = trimB / lastDuration;
+      trimA = Math.max(0, Math.min(d - 0.1, ratioA * d));
+      trimB = Math.max(trimA + 0.1, Math.min(d, ratioB * d));
+    } else if (!(Number.isFinite(trimB) && trimB > trimA)) {
+      trimA = 0;
+      trimB = d;
+    } else {
+      trimA = Math.max(0, Math.min(trimA, Math.max(0, d - 0.1)));
+      trimB = Math.max(trimA + 0.1, Math.min(trimB || d, d));
+    }
     lastDuration = d;
   }
   for (const id of ['trimStart', 'trimEnd']) {
     $(id).max = d;
-    $(id).disabled = !d || exportingSafe();
+    $(id).disabled = exportingSafe();
   }
   $('trimStart').value = trimA.toFixed(2);
   $('trimEnd').value = trimB.toFixed(2);
   const selected = Math.max(0, trimB - trimA);
   $('trimInfo').textContent = 'Selected duration: ' + selected.toFixed(2) + ' s' +
-    (d ? ' of ' + d.toFixed(2) + ' s shared' : '');
+    ' of ' + d.toFixed(2) + ' s shared';
   updateTrimVisual();
   document.querySelectorAll('.mark-in, .mark-out').forEach(btn => {
-    btn.disabled = !d || exportingSafe();
+    btn.disabled = exportingSafe();
   });
   const resetBtn = $('resetTrim');
-  if (resetBtn) resetBtn.disabled = !d || exportingSafe();
+  if (resetBtn) resetBtn.disabled = exportingSafe();
 }
 function exportingSafe() {
   return $('cancelExport').disabled === false;
@@ -2485,6 +2530,7 @@ document.querySelectorAll('.mark-out').forEach(btn => {
 $('resetTrim').onclick = () => {
   updateTrim(true);
   estimate();
+  persistEditSettings();
 };
 
 function applyOffsets(a, b) {
@@ -3437,6 +3483,7 @@ $('autoSync').onclick = async () => {
     updateFileInfo('a');
     updateFileInfo('b');
     updateOnboarding();
+    persistEditSettings();
   } catch (e) {
     try { await reattachPreviewDecoders(); } catch (reattachErr) {}
     try {
@@ -3450,6 +3497,7 @@ $('autoSync').onclick = async () => {
     updateFileInfo('a');
     updateFileInfo('b');
     updateOnboarding();
+    persistEditSettings();
   } finally {
     endSync();
     btn.disabled = false;
@@ -3755,6 +3803,203 @@ for (const v of [va, vb]) {
 }
 estimate();
 
+/* ---------- Remember edit settings (not video bytes) ---------- */
+const EDIT_STORE_KEY = 'scopecam-edit-v1';
+let suppressEditPersist = false;
+let editSettingsRestored = false;
+let persistEditTimer = 0;
+
+const EDIT_FIELD_IDS = [
+  'audio', 'resolution', 'layout', 'fitA', 'fitB',
+  'zoomA', 'zoomB', 'xA', 'xB', 'yA', 'yB',
+  'offsetA', 'offsetB', 'trimStart', 'trimEnd',
+  'ovOn', 'ovPlace', 'ovBorder', 'ovText', 'ovOpacity',
+  'ovFont', 'ovStroke', 'ovWidth', 'ovHeight', 'ovCorner', 'ovSeparate', 'ovIndependent',
+  'ov_title_on', 'ov_title_text',
+  'ov_subtitle_on', 'ov_subtitle_text',
+  'ov_one_on', 'ov_one_label', 'ov_one_type', 'ov_one_text',
+  'ov_two_on', 'ov_two_label', 'ov_two_type', 'ov_two_text',
+  'ov_three_on', 'ov_three_label', 'ov_three_type', 'ov_three_text',
+  'ov_title_x', 'ov_title_y', 'ov_fields_x', 'ov_fields_y', 'ov_subtitle_x', 'ov_subtitle_y',
+  'captionVisible', 'captionX', 'captionY'
+];
+
+function collectEditSettings() {
+  const fields = {};
+  for (const id of EDIT_FIELD_IDS) {
+    const el = $(id);
+    if (!el) continue;
+    if (el.type === 'checkbox') fields[id] = !!el.checked;
+    else fields[id] = el.value;
+  }
+  return {
+    v: 1,
+    savedAt: Date.now(),
+    offsetA,
+    offsetB,
+    trimA,
+    trimB,
+    lastDuration,
+    swapped: !!swapped,
+    activeLayoutPreset: activeLayoutPreset || '',
+    lastAutoSyncResult: lastAutoSyncResult || '',
+    captions: captions.map(c => ({ text: c.text, start: c.start, end: c.end })),
+    fields
+  };
+}
+
+function persistEditSettings() {
+  if (suppressEditPersist) return;
+  clearTimeout(persistEditTimer);
+  persistEditTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(EDIT_STORE_KEY, JSON.stringify(collectEditSettings()));
+    } catch (e) {
+      console.warn('persistEditSettings failed', e);
+    }
+  }, 200);
+}
+
+function applyEditFieldValues(fields) {
+  if (!fields || typeof fields !== 'object') return;
+  for (const [id, value] of Object.entries(fields)) {
+    const el = $(id);
+    if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!value;
+    else el.value = value;
+  }
+}
+
+function restoreEditSettings() {
+  let raw;
+  try { raw = localStorage.getItem(EDIT_STORE_KEY); } catch (e) { return false; }
+  if (!raw) return false;
+  let data;
+  try { data = JSON.parse(raw); } catch (e) { return false; }
+  if (!data || data.v !== 1) return false;
+  suppressEditPersist = true;
+  try {
+    applyEditFieldValues(data.fields || {});
+    offsetA = Number(data.offsetA) || 0;
+    offsetB = Number(data.offsetB) || 0;
+    $('offsetA').value = offsetA;
+    $('offsetB').value = offsetB;
+    trimA = Number.isFinite(Number(data.trimA)) ? Number(data.trimA) : 0;
+    trimB = Number.isFinite(Number(data.trimB)) ? Number(data.trimB) : 0;
+    lastDuration = Number(data.lastDuration) || 0;
+    swapped = !!data.swapped;
+    setPresetPressed(data.activeLayoutPreset || '');
+    lastAutoSyncResult = data.lastAutoSyncResult || sessionStorage.getItem('scopecam-last-autosync') || '';
+    captions.length = 0;
+    if (Array.isArray(data.captions)) {
+      data.captions.forEach(c => {
+        if (c && c.text && Number.isFinite(+c.start) && Number.isFinite(+c.end)) {
+          captions.push({ text: String(c.text), start: +c.start, end: +c.end });
+        }
+      });
+    }
+    renderCaptions();
+    layout();
+    audioMode();
+    updateTrim();
+    estimate();
+    refreshOverlay();
+    updateOnboarding();
+    editSettingsRestored = true;
+    const syncStatus = $('autoSyncStatus');
+    if (syncStatus && (offsetA || offsetB || lastAutoSyncResult)) {
+      syncStatus.textContent = 'Restored previous edit settings. Re-import clips if needed — sync/layout/overlays were kept.';
+    }
+    const transportEl = $('transport');
+    if (transportEl && !(states.a?.file || states.b?.file)) {
+      transportEl.textContent = 'Edit settings restored. Re-import your clips to continue.';
+    }
+    return true;
+  } catch (e) {
+    console.warn('restoreEditSettings failed', e);
+    return false;
+  } finally {
+    suppressEditPersist = false;
+  }
+}
+
+function clearEditSettings({ resetUi = false } = {}) {
+  try { localStorage.removeItem(EDIT_STORE_KEY); } catch (e) {}
+  editSettingsRestored = false;
+  if (!resetUi) return;
+  suppressEditPersist = true;
+  try {
+    offsetA = offsetB = 0;
+    $('offsetA').value = 0;
+    $('offsetB').value = 0;
+    swapped = false;
+    setPresetPressed('');
+    lastAutoSyncResult = '';
+    captions.length = 0;
+    renderCaptions();
+    updateTrim(true);
+    layout();
+    audioMode();
+    refreshOverlay();
+    hideSyncChip();
+    const syncStatus = $('autoSyncStatus');
+    if (syncStatus) syncStatus.textContent = 'Cleared saved edit settings.';
+  } finally {
+    suppressEditPersist = false;
+  }
+}
+
+function reapplyEditAfterClipsReady() {
+  if (!(states.a?.file && states.b?.file)) return;
+  if (!Number.isFinite(clipDuration('a')) || !Number.isFinite(clipDuration('b'))) return;
+  const a = Number($('offsetA').value) || offsetA || 0;
+  const b = Number($('offsetB').value) || offsetB || 0;
+  if (a > 0 || b > 0 || editSettingsRestored) {
+    applyOffsets(a, b);
+  } else {
+    updateTrim();
+    estimate();
+  }
+  persistEditSettings();
+}
+
+// Persist whenever edit controls change.
+document.addEventListener('change', e => {
+  const id = e.target && e.target.id;
+  if (!id) return;
+  if (EDIT_FIELD_IDS.includes(id) || id === 'autoSyncWindow') persistEditSettings();
+});
+document.addEventListener('input', e => {
+  const id = e.target && e.target.id;
+  if (!id) return;
+  if (EDIT_FIELD_IDS.includes(id)) persistEditSettings();
+});
+
+const _setTrim = setTrim;
+setTrim = function(a, b) {
+  _setTrim(a, b);
+  persistEditSettings();
+};
+const _applyOffsets = applyOffsets;
+applyOffsets = function(a, b) {
+  const ok = _applyOffsets(a, b);
+  persistEditSettings();
+  return ok;
+};
+const _applyLayoutPreset = applyLayoutPreset;
+applyLayoutPreset = function(id) {
+  _applyLayoutPreset(id);
+  persistEditSettings();
+};
+
+$('menuClearEdit').onclick = () => {
+  menu.hidden = true;
+  clearEditSettings({ resetUi: true });
+  persistEditSettings();
+  try { localStorage.removeItem(EDIT_STORE_KEY); } catch (e) {}
+};
+
+restoreEditSettings();
 queueMicrotask(() => { maybeRestoreSession(); });
 </script>
 </body>
