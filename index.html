@@ -298,8 +298,16 @@ progress{width:100%;margin-top:8px}
   box-shadow:0 8px 24px rgba(0,0,0,.35);
 }
 .sync-chip[hidden]{display:none !important}
+.sync-chip .chip-actions{display:flex;gap:4px;align-items:center;flex-shrink:0}
 .sync-chip button{
   background:transparent;color:var(--muted);border:0;padding:4px 8px;border-radius:999px;font-size:12px;
+}
+.sync-chip button.chip-check{
+  background:rgba(125,186,149,.2);color:var(--accent);font-weight:700;
+}
+#preview.checking-sync #previewDock::after{
+  content:"";position:absolute;inset:0;border:2px solid rgba(125,186,149,.55);
+  pointer-events:none;z-index:4;border-radius:inherit;
 }
 #previewDock{position:relative}
 #preview.exporting #previewDock::after{
@@ -348,7 +356,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.48</p>
+    <p>Split-screen editor · v0.49</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -382,7 +390,10 @@ progress{width:100%;margin-top:8px}
       </div>
       <div id="syncChip" class="sync-chip" hidden role="status">
         <span id="syncChipText">Synced</span>
-        <button type="button" id="syncChipDismiss" aria-label="Dismiss">Dismiss</button>
+        <div class="chip-actions">
+          <button type="button" class="chip-check" id="syncChipCheck">Check</button>
+          <button type="button" id="syncChipDismiss" aria-label="Dismiss">Dismiss</button>
+        </div>
       </div>
       <div id="stage"></div>
     </div>
@@ -470,6 +481,7 @@ progress{width:100%;margin-top:8px}
     <p class="panel-lead">Align both recordings to the same moment.</p>
     <div class="panel-actions">
       <button type="button" id="autoSync">Auto-sync from audio</button>
+      <button type="button" class="secondary" id="checkSync" disabled>Check sync</button>
     </div>
     <p class="tip">Tip: close other Safari tabs before syncing large iPhone videos.</p>
     <p id="autoSyncStatus" role="status"></p>
@@ -1339,7 +1351,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.48 diagnostic',
+    'ScopeCam Editor v0.49 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1376,7 +1388,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.48-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.49-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1811,12 +1823,136 @@ function showSyncChip(message) {
   if (!chip || !text) return;
   text.textContent = message;
   chip.hidden = false;
+  const checkBtn = $('checkSync');
+  if (checkBtn) checkBtn.disabled = !(duration() > 0.2);
 }
 
 function hideSyncChip() {
   const chip = $('syncChip');
   if (chip) chip.hidden = true;
 }
+
+let syncCheckToken = 0;
+function sleepMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+async function waitVideoSeek(v, absoluteTime, timeoutMs = 2500) {
+  const target = Math.max(0, absoluteTime);
+  if (Math.abs((v.currentTime || 0) - target) < 0.05 && !v.seeking) return;
+  await new Promise(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      v.removeEventListener('seeked', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    v.addEventListener('seeked', finish);
+    try { v.currentTime = target; } catch (e) { finish(); }
+  });
+}
+async function seekProjectAsync(t) {
+  const safe = Math.max(0, Math.min(t, Math.max(0, duration() - 0.05)));
+  await Promise.all([
+    waitVideoSeek(va, safe + offsetA),
+    waitVideoSeek(vb, safe + offsetB)
+  ]);
+  refreshTimeline();
+  return safe;
+}
+function syncCheckSampleTimes() {
+  const d = duration();
+  if (!(d > 0.25)) return [];
+  const a = 0;
+  const b = Math.min(d * 0.33, Math.max(1.2, Math.min(3, d * 0.4)));
+  const c = Math.min(d * 0.66, Math.max(b + 1.2, Math.min(d - 0.35, b + 2.5)));
+  const points = [a, b, c].map(t => Math.max(0, Math.min(d - 0.05, t)));
+  return [...new Set(points.map(t => Number(t.toFixed(2))))].slice(0, 3);
+}
+function setSyncCheckBusy(busy) {
+  const preview = $('preview');
+  if (preview) preview.classList.toggle('checking-sync', !!busy);
+  ['checkSync', 'syncChipCheck', 'autoSync', 'masterPlay'].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    if (id === 'checkSync' || id === 'syncChipCheck') {
+      el.disabled = busy ? true : !(duration() > 0.2);
+      if (id === 'checkSync') el.textContent = busy ? 'Checking…' : 'Check sync';
+      if (id === 'syncChipCheck') el.textContent = busy ? '…' : 'Check';
+    } else if (busy) {
+      el.disabled = true;
+    } else if (id === 'autoSync') {
+      el.disabled = false;
+    } else if (id === 'masterPlay') {
+      el.disabled = false;
+    }
+  });
+}
+async function runSyncConfidenceCheck() {
+  const status = $('autoSyncStatus');
+  const transportEl = $('transport');
+  if (!(duration() > 0.2) || !states.a?.file || !states.b?.file) {
+    if (status) status.textContent = 'Load and sync both clips before checking.';
+    return;
+  }
+  if (typeof exportingSafe === 'function' && exportingSafe()) {
+    if (status) status.textContent = 'Finish or cancel export before checking sync.';
+    return;
+  }
+  const token = ++syncCheckToken;
+  setSyncCheckBusy(true);
+  setToolPanel('panelSync');
+  try {
+    await ensurePreviewHealthy('a');
+    await ensurePreviewHealthy('b');
+    va.pause();
+    vb.pause();
+    audioMode();
+    const samples = syncCheckSampleTimes();
+    if (!samples.length) {
+      if (status) status.textContent = 'Shared timeline is too short to check.';
+      return;
+    }
+    const burst = 1.15;
+    for (let i = 0; i < samples.length; i++) {
+      if (token !== syncCheckToken) return;
+      const t = samples[i];
+      const label = 'Check ' + (i + 1) + '/' + samples.length + ' at ' + t.toFixed(1) + 's';
+      if (status) status.textContent = label + ' — watch lips / action line up.';
+      if (transportEl) transportEl.textContent = label;
+      await seekProjectAsync(t);
+      if (token !== syncCheckToken) return;
+      const plays = await Promise.allSettled([va.play(), vb.play()]);
+      if (plays.some(r => r.status === 'rejected')) {
+        if (status) status.textContent = 'Check sync: playback was blocked. Tap Play once, then Check sync again.';
+        return;
+      }
+      await sleepMs(burst * 1000);
+      if (token !== syncCheckToken) return;
+      va.pause();
+      vb.pause();
+      await sleepMs(280);
+    }
+    if (status) {
+      status.textContent = 'Check done — if both cameras match those moments, sync looks good. If not, open Manual sync and nudge an offset.';
+    }
+    if (transportEl) transportEl.textContent = 'Sync check finished.';
+    showSyncChip('Synced · check complete');
+  } catch (e) {
+    if (status) status.textContent = 'Check sync failed: ' + (e.message || e);
+  } finally {
+    if (token === syncCheckToken) {
+      va.pause();
+      vb.pause();
+      setSyncCheckBusy(false);
+      refreshTimeline();
+    }
+  }
+}
+$('checkSync')?.addEventListener('click', () => { runSyncConfidenceCheck(); });
+$('syncChipCheck')?.addEventListener('click', () => { runSyncConfidenceCheck(); });
 
 function setExportDockMode(mode) {
   const exportBtn = $('export');
@@ -2233,8 +2369,10 @@ $('masterPlay').onclick = async () => {
   }
 };
 $('masterPause').onclick = () => {
+  syncCheckToken++;
   va.pause();
   vb.pause();
+  setSyncCheckBusy(false);
   transport.textContent = 'Both paused.';
 };
 
@@ -2386,6 +2524,11 @@ function refreshTimeline() {
   const t = Math.min(projectTime(va), d || 0);
   timeline.value = String(t);
   clock.textContent = t.toFixed(1) + ' / ' + d.toFixed(1) + ' s';
+  const checkBtn = $('checkSync');
+  const chipCheck = $('syncChipCheck');
+  const canCheck = d > 0.2 && !!(states.a && states.a.file) && !!(states.b && states.b.file);
+  if (checkBtn && checkBtn.textContent !== 'Checking…') checkBtn.disabled = !canCheck;
+  if (chipCheck && chipCheck.textContent !== '…') chipCheck.disabled = !canCheck;
 }
 for (const v of [va, vb]) {
   for (const e of ['loadedmetadata', 'durationchange', 'emptied', 'timeupdate']) {
@@ -3284,11 +3427,13 @@ $('autoSync').onclick = async () => {
       : '';
     lastAutoSyncResult = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. healthyA=${previewHealthy(va)} healthyB=${previewHealthy(vb)}`;
     sessionStorage.setItem('scopecam-last-autosync', lastAutoSyncResult);
-    status.textContent = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. Review playback, then fine-tune manually if needed.`;
+    status.textContent = `Synced: ${lagMsg}${silenceMsg}. Shared duration: ${duration().toFixed(2)} s. Tap Check sync to verify at a few moments.`;
     const chipLag = result.offsetA >= result.offsetB
       ? `Synced · A trimmed ${Number(result.offsetA.toFixed(2))}s`
       : `Synced · B trimmed ${Number(result.offsetB.toFixed(2))}s`;
     showSyncChip(chipLag);
+    const checkBtn = $('checkSync');
+    if (checkBtn) checkBtn.disabled = !(duration() > 0.2);
     updateFileInfo('a');
     updateFileInfo('b');
     updateOnboarding();
