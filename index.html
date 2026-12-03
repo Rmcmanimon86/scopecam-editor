@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScopeCam Editor v0.40</title>
+<title>ScopeCam Editor v0.41</title>
 <style>
 *{box-sizing:border-box}
 body{background:#14171b;color:#eee;font:16px system-ui;max-width:720px;margin:auto;padding:20px}
@@ -52,9 +52,9 @@ button,select{touch-action:manipulation}
 </style>
 </head>
 <body>
-<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.40-STABLE · NO IDB PARK</div>
+<div id="buildBanner" style="position:sticky;top:0;z-index:9999;background:#ff2d55;color:#fff;font:700 18px system-ui;padding:14px;text-align:center">BUILD 0.41-STABLE</div>
 
-<h1>ScopeCam Editor <small>v0.40</small></h1>
+<h1>ScopeCam Editor <small>v0.41</small></h1>
 <p>Two cameras. One seamless video. <small style="color:#a7c5b0">(Stable sync: keeps clips in memory, no IndexedDB parking)</small></p>
 
 <nav class="view-tabs" role="tablist" aria-label="App sections">
@@ -76,7 +76,6 @@ button,select{touch-action:manipulation}
 
 <section id="imports">
   <h2>Import recordings</h2>
-  <p>Each clip is kept in this tab’s memory when you choose it. Choosing Video B will not clear Video A. Auto-sync pauses the previews, analyzes audio from those memory copies (one at a time), then brings the previews back — it does not move clips into storage mid-sync. Close extra Safari tabs before syncing large iPhone videos. The file picker may still say “No file chosen” — the status line below each button is what counts.</p>
   <label>Video A <input id="a" type="file" accept="video/*,.mov,.mp4"></label>
   <p id="aInfo" class="file-info" role="status">No file selected.</p>
   <label>Video B <input id="b" type="file" accept="video/*,.mov,.mp4"></label>
@@ -95,7 +94,6 @@ button,select{touch-action:manipulation}
         <option value="none">Both muted</option>
         <option value="a">Top only</option>
         <option value="b">Bottom only</option>
-        <option value="both">Neither muted</option>
       </select>
     </label>
     <label>Shared timeline <input id="timeline" type="range" min="0" max="0" step="0.01" value="0" disabled style="width:100%"></label>
@@ -871,7 +869,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.40 diagnostic',
+    'ScopeCam Editor v0.41 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -908,7 +906,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.40-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.41-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1453,8 +1451,7 @@ const transport = $('transport');
 function audioMode() {
   const mode = $('audio').value;
   ordered().forEach((v, i) => {
-    if (mode === 'both') v.muted = false;
-    else if (mode === 'none') v.muted = true;
+    if (mode === 'none') v.muted = true;
     else v.muted = mode !== (i === 0 ? 'a' : 'b');
   });
 }
@@ -2489,11 +2486,9 @@ $('export').onclick = async () => {
   const split = Number($('layout').value) / 100;
   const fits = [framing(0), framing(1)];
   const videos = ordered();
-  const audioIndexes = mode === 'both'
-    ? [0, 1]
-    : mode === 'none'
-      ? []
-      : [videos[mode === 'a' ? 0 : 1] === va ? 0 : 1];
+  const audioIndexes = mode === 'none'
+    ? []
+    : [videos[mode === 'a' ? 0 : 1] === va ? 0 : 1];
   const overlay = overlaySettings();
   const ctx = canvas.getContext('2d');
   let stream, rec, raf, timer, dest, failed = false;
