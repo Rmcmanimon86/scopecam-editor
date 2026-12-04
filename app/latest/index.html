@@ -384,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.61</p>
+    <p>Split-screen editor · v0.62</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -1423,7 +1423,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.61 diagnostic',
+    'ScopeCam Editor v0.62 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1460,7 +1460,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.61-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.62-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -4503,38 +4503,145 @@ $('export').onclick = async () => {
   }
   const mode = $('audio').value;
   const blend = audioBlendValue();
-  const split = effectiveExportSplit();
+  layout();
+  const split = splitRatio();
   const fits = [framing(0), framing(1)];
   const videos = ordered();
   const wantAudio = mode !== 'none';
   const overlay = overlaySettings();
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
   let stream, rec, raf, timer, dest, failed = false;
   const chunks = [];
   const controls = [...document.querySelectorAll('input,select,button')].filter(x => x.id !== 'cancelExport');
   const old = controls.map(x => x.disabled);
+  const prevOverlayVisibility = overlayPreview.style.visibility;
+  // Safari often paints black frames from videos covered by the overlay canvas.
+  overlayPreview.style.visibility = 'hidden';
 
-  const draw = (v, y, h, fit, label) => {
-    const w = canvas.width;
-    if (!(v && v.videoWidth > 0 && v.videoHeight > 0 && v.readyState >= 2)) {
-      throw new Error(label + ' video is not frame-ready for export.');
+  // Keep last good decoded frames — Safari can briefly return black from <video>.
+  const frameBuffers = [0, 1].map(() => {
+    const c = document.createElement('canvas');
+    c.width = 2;
+    c.height = 2;
+    return c;
+  });
+  const frameOk = [false, false];
+
+  function waitVideoFrame(v) {
+    if (!v) return Promise.resolve();
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      return new Promise(resolve => {
+        const id = v.requestVideoFrameCallback(() => resolve());
+        setTimeout(() => {
+          try { v.cancelVideoFrameCallback?.(id); } catch (e) {}
+          resolve();
+        }, 700);
+      });
     }
-    const scale = (fit.fit === 'cover' ? Math.max : Math.min)(w / v.videoWidth, h / v.videoHeight) * fit.z;
-    const dw = v.videoWidth * scale, dh = v.videoHeight * scale;
+    return new Promise(resolve => setTimeout(resolve, 50));
+  }
+
+  function captureVideoFrame(index, v) {
+    if (!(v && v.videoWidth > 0 && v.videoHeight > 0 && v.readyState >= 2)) return false;
+    const buf = frameBuffers[index];
+    if (buf.width !== v.videoWidth || buf.height !== v.videoHeight) {
+      buf.width = v.videoWidth;
+      buf.height = v.videoHeight;
+    }
+    try {
+      const bctx = buf.getContext('2d', { alpha: false });
+      bctx.drawImage(v, 0, 0, buf.width, buf.height);
+      frameOk[index] = true;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function drawBuffer(index, y, h, fit, label) {
+    const w = canvas.width;
+    const buf = frameBuffers[index];
+    if (!frameOk[index] || buf.width < 2 || buf.height < 2) {
+      throw new Error(label + ' video has no usable frame for export.');
+    }
+    const scale = (fit.fit === 'cover' ? Math.max : Math.min)(w / buf.width, h / buf.height) * fit.z;
+    const dw = buf.width * scale, dh = buf.height * scale;
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, y, w, h);
     ctx.clip();
-    ctx.drawImage(v, (w - dw) / 2 + w * fit.x / 100, y + (h - dh) / 2 + h * fit.y / 100, dw, dh);
+    ctx.drawImage(buf, (w - dw) / 2 + w * fit.x / 100, y + (h - dh) / 2 + h * fit.y / 100, dw, dh);
     ctx.restore();
-  };
+  }
+
+  function regionHasContent(y, h) {
+    const w = canvas.width;
+    const sampleW = Math.min(96, w);
+    const sampleH = Math.max(4, Math.min(48, Math.floor(h * 0.35)));
+    const x = Math.max(0, Math.floor((w - sampleW) / 2));
+    const yy = Math.max(0, Math.floor(y + (h - sampleH) / 2));
+    let data;
+    try {
+      data = ctx.getImageData(x, yy, sampleW, sampleH).data;
+    } catch (e) {
+      return true; // if we cannot sample, do not block export
+    }
+    let sum = 0;
+    let sumSq = 0;
+    let n = 0;
+    for (let i = 0; i < data.length; i += 32) {
+      const lum = (data[i] + data[i + 1] + data[i + 2]) / 3;
+      sum += lum;
+      sumSq += lum * lum;
+      n++;
+    }
+    if (!n) return false;
+    const mean = sum / n;
+    const variance = Math.max(0, sumSq / n - mean * mean);
+    // Nearly pure black / flat region => no video content.
+    return variance > 18 || mean > 14;
+  }
+
   const paint = () => {
+    captureVideoFrame(0, videos[0]);
+    captureVideoFrame(1, videos[1]);
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    draw(videos[0], 0, canvas.height * split, fits[0], 'Top');
-    draw(videos[1], canvas.height * split, canvas.height * (1 - split), fits[1], 'Bottom');
-    drawOverlay(ctx, canvas.width, canvas.height, split, overlay, projectTime(va));
+    const topH = canvas.height * split;
+    const botH = canvas.height - topH;
+    drawBuffer(0, 0, topH, fits[0], 'Top');
+    drawBuffer(1, topH, botH, fits[1], 'Bottom');
+    drawOverlay(ctx, canvas.width, canvas.height, split, overlay, Math.max(projectTime(va), projectTime(vb)));
   };
+
+  async function warmUpExportFrames() {
+    const topH = canvas.height * split;
+    const botH = canvas.height - topH;
+    let lastErr = '';
+    for (let attempt = 0; attempt < 45; attempt++) {
+      await Promise.all([waitVideoFrame(videos[0]), waitVideoFrame(videos[1])]);
+      captureVideoFrame(0, videos[0]);
+      captureVideoFrame(1, videos[1]);
+      try {
+        paint();
+      } catch (e) {
+        lastErr = e && e.message ? e.message : String(e);
+        await yieldToBrowser(40);
+        continue;
+      }
+      const topOk = regionHasContent(0, topH);
+      const botOk = regionHasContent(topH, botH);
+      if (topOk && botOk) return;
+      lastErr = !topOk && !botOk
+        ? 'Both panes look blank.'
+        : (!topOk ? 'Top pane looks blank/black.' : 'Bottom pane looks blank/black.');
+      await yieldToBrowser(40);
+    }
+    throw new Error(
+      lastErr +
+      ' Play both clips in preview once, keep this screen visible, then retry export.'
+    );
+  }
   const seek = v => new Promise((resolve, reject) => {
     if (Math.abs(v.currentTime - (rangeStart + offset(v))) < 0.001 && !v.seeking) {
       resolve();
@@ -4583,11 +4690,13 @@ $('export').onclick = async () => {
       applyExportAudioGains('none', 50);
     }
     await Promise.all([seek(va), seek(vb)]);
-    const topVideo = videos[0];
-    const bottomVideo = videos[1];
-    await waitForRenderableVideo(topVideo, 'Top');
-    await waitForRenderableVideo(bottomVideo, 'Bottom');
-    paint();
+    await waitForRenderableVideo(videos[0], 'Top');
+    await waitForRenderableVideo(videos[1], 'Bottom');
+    audioMode();
+    // Start playback first so Safari keeps decoding frames for BOTH videos.
+    await Promise.all([va.play(), vb.play()]);
+    status.textContent = 'Warming up both video frames for export…';
+    await warmUpExportFrames();
     stream = canvas.captureStream(30);
     if (dest) dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
     const candidates = ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -4604,13 +4713,20 @@ $('export').onclick = async () => {
       rec.onerror = e => reject(e.error || Error('Recording failed'));
     });
     finished.catch(() => {});
-    audioMode();
+    paint();
     rec.start(1000);
-    await Promise.all([va.play(), vb.play()]);
     const total = Math.max(0.1, rangeEnd - rangeStart);
     const start = performance.now();
+    const exportClock = v => {
+      if (!v) return rangeEnd;
+      if (v.ended) return rangeEnd;
+      return projectTime(v);
+    };
     const frame = () => {
-      if (cancelExport || va.ended || vb.ended || Math.min(projectTime(va), projectTime(vb)) >= rangeEnd - 0.05) {
+      if (
+        cancelExport ||
+        Math.min(exportClock(va), exportClock(vb)) >= rangeEnd - 0.05
+      ) {
         if (rec.state !== 'inactive') rec.stop();
         return;
       }
@@ -4707,6 +4823,7 @@ $('export').onclick = async () => {
     setExportDockMode('idle');
     showExportRetry(msg);
   } finally {
+    overlayPreview.style.visibility = prevOverlayVisibility || '';
     cancelAnimationFrame(raf);
     clearInterval(timer);
     await releaseExportWakeLock();
