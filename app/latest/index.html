@@ -384,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.64</p>
+    <p data-build="v065-playfix">Split-screen editor · v0.65</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -1118,7 +1118,10 @@ async function maybeRestoreSession() {
   }
 }
 
-/** Free decoder memory without destroying blob URLs (iPhone Auto-sync). */
+/**
+ * Pause previews before heavy audio work. Do NOT blank src/load() on iPhone —
+ * that often leaves players unrestorable even when the blob URL is still valid.
+ */
 function detachPreviewDecoders() {
   for (const id of ['a', 'b']) {
     const v = $('v' + id);
@@ -1126,8 +1129,6 @@ function detachPreviewDecoders() {
     if (!s?.url) continue;
     try { v.pause(); } catch (e) {}
     s.heldUrl = s.url;
-    v.removeAttribute('src');
-    try { v.load(); } catch (e) {}
   }
 }
 
@@ -1423,7 +1424,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.64 diagnostic',
+    'ScopeCam Editor v0.65 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value + ( $('audio').value === 'blend' ? (' blend=' + ($('audioBlend')?.value || '50')) : ''),
     'Element mute/paused: A muted=' + va.muted + ' paused=' + va.paused + ' | B muted=' + vb.muted + ' paused=' + vb.paused,
@@ -1463,7 +1464,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.64-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.65-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2788,41 +2789,34 @@ function isLikelyIOS() {
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
-/**
- * iPhone Safari will pause a second unmuted <video>. Never leave both unmuted
- * while both are playing, or one pane goes black in canvas exports.
- */
-function applyElementMutePolicy(mode, blend, opts = {}) {
-  const forceMuted = !!opts.forceMuted;
+/** Preview/playback mute policy — keep this simple so Play/Pause always works. */
+function audioMode() {
+  const mode = $('audio').value;
+  const blend = audioBlendValue();
   const vols = blendVolumes(blend);
+  updateAudioBlendLabel();
+  // After an export, Web Audio owns speaker output via GainNodes.
+  if (audioGains) applyExportAudioGains(mode, blend);
+
   const top = ordered()[0];
   const bottom = ordered()[1];
-  va.volume = 1;
-  vb.volume = 1;
-
-  if (forceMuted || mode === 'none') {
+  if (mode === 'none') {
     va.muted = true;
     vb.muted = true;
-    return;
-  }
-
-  if (mode === 'a') {
-    top.muted = false;
-    bottom.muted = true;
-    return;
-  }
-  if (mode === 'b') {
-    top.muted = true;
-    bottom.muted = false;
+    va.volume = 1;
+    vb.volume = 1;
     return;
   }
   if (mode === 'blend') {
+    // Prefer element volumes for preview. On iOS, unmuting both can pause one video;
+    // keep both muted for decode and let Web Audio gains carry sound when available.
     if (isLikelyIOS()) {
-      // Keep BOTH muted so both decoders stay alive. Web Audio gains feed speakers/export.
-      // If MediaElementSource is silenced by muted, fall back to louder-side unmute.
       top.muted = true;
       bottom.muted = true;
+      top.volume = 1;
+      bottom.volume = 1;
       if (!audioGains) {
+        // No graph yet: audible preview from the louder side only.
         const preferTop = blend <= 50;
         top.muted = !preferTop;
         bottom.muted = preferTop;
@@ -2837,18 +2831,11 @@ function applyElementMutePolicy(mode, blend, opts = {}) {
     bottom.volume = vols.bot;
     return;
   }
-}
-
-function audioMode() {
-  const mode = $('audio').value;
-  const blend = audioBlendValue();
-  updateAudioBlendLabel();
-  if (audioGains) applyExportAudioGains(mode, blend);
-  // Never unmute both playing videos on iOS. During blend export keep both muted for decode.
-  const exportActive = typeof exporting !== 'undefined' && !!exporting;
-  applyElementMutePolicy(mode, blend, {
-    forceMuted: exportActive && mode === 'blend' && isLikelyIOS()
-  });
+  // Top-only / Bottom-only: one unmuted is always safe on iOS.
+  top.muted = mode !== 'a';
+  bottom.muted = mode !== 'b';
+  top.volume = 1;
+  bottom.volume = 1;
 }
 
 async function ensureVideosPlayingForExport() {
@@ -2860,12 +2847,12 @@ async function ensureVideosPlayingForExport() {
   }
 }
 $('audio').onchange = () => {
-  audioMode();
+  try { audioMode(); } catch (e) { console.warn(e); }
   persistEditSettings();
 };
 $('audioBlend')?.addEventListener('input', () => {
   updateAudioBlendLabel();
-  audioMode();
+  try { audioMode(); } catch (e) {}
 });
 $('audioBlend')?.addEventListener('change', () => persistEditSettings());
 try { audioMode(); } catch (e) { console.warn('audioMode init failed', e); }
@@ -2877,21 +2864,60 @@ for (const v of [va, vb]) {
   for (const e of ['playing', 'pause', 'waiting', 'ended', 'error']) v.addEventListener(e, playbackStatus);
 }
 
+async function playBothMuted() {
+  // Muted play is allowed without a fresh user gesture on iOS — critical after awaits.
+  va.muted = true;
+  vb.muted = true;
+  return Promise.allSettled([va.play(), vb.play()]);
+}
+
 $('masterPlay').onclick = async () => {
-  await ensurePreviewHealthy('a');
-  await ensurePreviewHealthy('b');
-  if (!va.src || !vb.src) {
-    transport.textContent = 'Choose both videos first.';
-    return;
-  }
-  if (!duration()) return;
-  const t = projectTime(va) >= duration() - 0.05 ? 0 : Math.min(projectTime(va), duration());
-  seekProject(t);
-  audioMode();
-  const results = await Promise.allSettled([va.play(), vb.play()]);
-  playbackStatus();
-  if (results.some(r => r.status === 'rejected')) {
-    transport.textContent += ' | Request rejected: ' + results.filter(r => r.status === 'rejected').map(r => r.reason.name).join(', ');
+  try {
+    if (!states.a?.file || !states.b?.file) {
+      transport.textContent = 'Choose both videos first.';
+      return;
+    }
+    transport.textContent = 'Starting both…';
+    // 1) Start BOTH muted immediately while the tap gesture is still warm.
+    //    Do not await health/remount before the first play() attempt.
+    let results = await playBothMuted();
+
+    // 2) Repair previews if needed (muted autoplay still works after this).
+    if (!previewHealthy(va) || !previewHealthy(vb) || !va.src || !vb.src) {
+      transport.textContent = 'Repairing previews…';
+      await Promise.race([
+        Promise.all([ensurePreviewHealthy('a'), ensurePreviewHealthy('b')]),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Preview health check timed out')), 8000))
+      ]);
+      results = await playBothMuted();
+    }
+    if (!va.src || !vb.src) {
+      transport.textContent = 'Choose both videos first.';
+      return;
+    }
+    const d = duration();
+    if (!d) {
+      transport.textContent = 'Waiting for both clip durations… scrub once or re-import if this persists.';
+      return;
+    }
+    const t = projectTime(va) >= d - 0.05 ? 0 : Math.min(Math.max(0, projectTime(va)), d);
+    try { seekProject(t); } catch (e) {}
+    // 3) Apply chosen audio mode AFTER both are playing muted.
+    try { audioMode(); } catch (e) {}
+    // 4) If applying audio mode paused one (iOS dual-unmute), force muted dual play then re-apply safer policy.
+    if ((!va.ended && va.paused) || (!vb.ended && vb.paused)) {
+      await playBothMuted();
+      try { audioMode(); } catch (e) {}
+      if (!va.ended && va.paused) await va.play().catch(() => {});
+      if (!vb.ended && vb.paused) await vb.play().catch(() => {});
+    }
+    playbackStatus();
+    if (results.some(r => r.status === 'rejected')) {
+      const names = results.filter(r => r.status === 'rejected').map(r => (r.reason && (r.reason.name || r.reason.message)) || 'Error').join(', ');
+      transport.textContent += ' | Play rejected: ' + names;
+    }
+  } catch (e) {
+    transport.textContent = 'Play failed: ' + (e.message || e);
   }
 };
 $('masterPause').onclick = () => {
@@ -4287,8 +4313,18 @@ $('autoSync').onclick = async () => {
   if (!Number.isFinite(clipDuration('a')) || !Number.isFinite(clipDuration('b'))) {
     const endPre = beginSuppressFileChanges();
     try {
-      if (!Number.isFinite(clipDuration('a'))) await ensurePreviewHealthy('a');
-      if (!Number.isFinite(clipDuration('b'))) await ensurePreviewHealthy('b');
+      await Promise.race([
+        (async () => {
+          if (!Number.isFinite(clipDuration('a'))) await ensurePreviewHealthy('a');
+          if (!Number.isFinite(clipDuration('b'))) await ensurePreviewHealthy('b');
+        })(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Timed out reading clip duration')), 10000))
+      ]);
+    } catch (e) {
+      status.textContent = 'Could not read durations (' + (e.message || e) + '). Try Play both, then Auto-sync again.';
+      updateFileInfo('a');
+      updateFileInfo('b');
+      return;
     } finally {
       endPre();
     }
@@ -4741,14 +4777,21 @@ $('export').onclick = async () => {
     await waitForRenderableVideo(videos[0], 'Top');
     await waitForRenderableVideo(videos[1], 'Bottom');
     // iOS: warm up BOTH decoders while muted so Safari does not pause one video.
-    applyElementMutePolicy('none', 50, { forceMuted: true });
+    va.muted = true; vb.muted = true;
     await Promise.all([va.play(), vb.play()]);
     status.textContent = 'Warming up both video frames for export…';
     await ensureVideosPlayingForExport();
     await warmUpExportFrames();
-    // Re-apply the chosen audio mode without unmuting both clips on iPhone.
+    // Re-apply audio after both are decoding. On iOS never unmute both.
     if (audioGains) applyExportAudioGains(mode, blend);
-    applyElementMutePolicy(mode, blend);
+    try { audioMode(); } catch (e) {}
+    if (isLikelyIOS()) {
+      const top = ordered()[0];
+      const bottom = ordered()[1];
+      if (mode === 'a') { top.muted = false; bottom.muted = true; }
+      else if (mode === 'b') { top.muted = true; bottom.muted = false; }
+      else { top.muted = true; bottom.muted = true; } // blend/none: keep both muted for dual decode
+    }
     await ensureVideosPlayingForExport();
     if (va.paused && !va.ended) {
       throw new Error('Top video stayed paused during export warm-up (iPhone dual-video). Try Audio = Top only or Bottom only, then export again.');
