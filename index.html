@@ -384,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.62</p>
+    <p>Split-screen editor · v0.63</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -1423,9 +1423,12 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.62 diagnostic',
+    'ScopeCam Editor v0.63 diagnostic',
     navigator.userAgent,
-    'Audio mode: ' + $('audio').value,
+    'Audio mode: ' + $('audio').value + ( $('audio').value === 'blend' ? (' blend=' + ($('audioBlend')?.value || '50')) : ''),
+    'Element mute/paused: A muted=' + va.muted + ' paused=' + va.paused + ' | B muted=' + vb.muted + ' paused=' + vb.paused,
+    'WebAudio gains active: ' + !!audioGains,
+    'iOS dual-video policy: ' + isLikelyIOS(),
     'Swapped: ' + swapped,
     'Framing: ' + JSON.stringify([framing(0), framing(1)]),
     'Clip starts: ' + offsetA + ' / ' + offsetB,
@@ -1460,7 +1463,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.62-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.63-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2779,35 +2782,77 @@ function blendVolumes(blend) {
   return { top: top * soften, bot: bot * soften };
 }
 
+function isLikelyIOS() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+/**
+ * iPhone Safari will pause a second unmuted <video>. Never leave both unmuted
+ * while both are playing, or one pane goes black in canvas exports.
+ */
+function applyElementMutePolicy(mode, blend, opts = {}) {
+  const forceMuted = !!opts.forceMuted;
+  const vols = blendVolumes(blend);
+  const top = ordered()[0];
+  const bottom = ordered()[1];
+  va.volume = 1;
+  vb.volume = 1;
+
+  if (forceMuted || mode === 'none') {
+    va.muted = true;
+    vb.muted = true;
+    return;
+  }
+
+  if (mode === 'a') {
+    top.muted = false;
+    bottom.muted = true;
+    return;
+  }
+  if (mode === 'b') {
+    top.muted = true;
+    bottom.muted = false;
+    return;
+  }
+  if (mode === 'blend') {
+    if (isLikelyIOS()) {
+      // Keep BOTH muted so both decoders stay alive. Web Audio gains feed speakers/export.
+      // If MediaElementSource is silenced by muted, fall back to louder-side unmute.
+      top.muted = true;
+      bottom.muted = true;
+      if (!audioGains) {
+        const preferTop = blend <= 50;
+        top.muted = !preferTop;
+        bottom.muted = preferTop;
+        top.volume = preferTop ? Math.max(0.25, vols.top) : 1;
+        bottom.volume = preferTop ? 1 : Math.max(0.25, vols.bot);
+      }
+      return;
+    }
+    top.muted = false;
+    bottom.muted = false;
+    top.volume = vols.top;
+    bottom.volume = vols.bot;
+    return;
+  }
+}
+
 function audioMode() {
   const mode = $('audio').value;
   const blend = audioBlendValue();
-  const vols = blendVolumes(blend);
   updateAudioBlendLabel();
-  // Once MediaElementSource is created (after an export), speakers follow GainNodes.
-  // Keep elements unmuted/full so the Web Audio graph still receives signal.
-  if (audioGains) {
-    va.muted = false;
-    vb.muted = false;
-    va.volume = 1;
-    vb.volume = 1;
-    applyExportAudioGains(mode, blend);
-    return;
+  if (audioGains) applyExportAudioGains(mode, blend);
+  applyElementMutePolicy(mode, blend, { forceMuted: !!exporting && mode === 'blend' && isLikelyIOS() });
+}
+
+async function ensureVideosPlayingForExport() {
+  for (const v of [va, vb]) {
+    if (!v || v.ended) continue;
+    if (v.paused) {
+      try { await v.play(); } catch (e) {}
+    }
   }
-  ordered().forEach((v, i) => {
-    if (mode === 'none') {
-      v.muted = true;
-      v.volume = 1;
-      return;
-    }
-    if (mode === 'blend') {
-      v.muted = false;
-      v.volume = i === 0 ? vols.top : vols.bot;
-      return;
-    }
-    v.muted = mode !== (i === 0 ? 'a' : 'b');
-    v.volume = 1;
-  });
 }
 $('audio').onchange = () => {
   audioMode();
@@ -4692,11 +4737,25 @@ $('export').onclick = async () => {
     await Promise.all([seek(va), seek(vb)]);
     await waitForRenderableVideo(videos[0], 'Top');
     await waitForRenderableVideo(videos[1], 'Bottom');
-    audioMode();
-    // Start playback first so Safari keeps decoding frames for BOTH videos.
+    // iOS: warm up BOTH decoders while muted so Safari does not pause one video.
+    applyElementMutePolicy('none', 50, { forceMuted: true });
     await Promise.all([va.play(), vb.play()]);
     status.textContent = 'Warming up both video frames for export…';
+    await ensureVideosPlayingForExport();
     await warmUpExportFrames();
+    // Re-apply the chosen audio mode without unmuting both clips on iPhone.
+    if (audioGains) applyExportAudioGains(mode, blend);
+    applyElementMutePolicy(mode, blend);
+    await ensureVideosPlayingForExport();
+    if (va.paused && !va.ended) {
+      throw new Error('Top video stayed paused during export warm-up (iPhone dual-video). Try Audio = Top only or Bottom only, then export again.');
+    }
+    if (vb.paused && !vb.ended) {
+      throw new Error('Bottom video stayed paused during export warm-up (iPhone dual-video). Try Audio = Top only or Bottom only, then export again.');
+    }
+    status.textContent =
+      'Exporting with Top ' + (va.paused ? 'PAUSED' : 'playing') +
+      ' / Bottom ' + (vb.paused ? 'PAUSED' : 'playing') + '…';
     stream = canvas.captureStream(30);
     if (dest) dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
     const candidates = ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -4731,6 +4790,9 @@ $('export').onclick = async () => {
         return;
       }
       try {
+        // Keep both decoders alive — iOS may pause one unmuted video mid-export.
+        if (!va.ended && va.paused) va.play().catch(() => {});
+        if (!vb.ended && vb.paused) vb.play().catch(() => {});
         paint();
         const played = Math.max(0, projectTime(va) - rangeStart);
         const pct = Math.min(1, played / total);
