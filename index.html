@@ -27,7 +27,7 @@ body{
   background:radial-gradient(1200px 600px at 50% -10%,#152018 0%,var(--bg) 55%);
   color:var(--text);
   font:15px/1.45 Manrope,system-ui,sans-serif;
-  padding:0 0 calc(88px + var(--safe-bottom));
+  padding:0 0 calc(120px + var(--safe-bottom));
 }
 button,input,select{font:inherit}
 button{
@@ -69,6 +69,23 @@ input[type=range]{width:100%;margin-top:8px}
 input[type=file]{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0)}
 fieldset{border:1px solid var(--line);border-radius:10px;margin:12px 0;padding:12px}
 legend{padding:0 6px;color:var(--text);font-weight:600}
+#timedCaptionsPanel{
+  border-color:rgba(125,186,149,.45);
+  background:rgba(125,186,149,.06);
+}
+#timedCaptionsPanel .caption-hint{
+  margin:0 0 10px;color:var(--muted);font-size:12px;line-height:1.35;
+}
+#captionList:empty::before{
+  content:'No captions yet — add one above to show it on the preview.';
+  display:block;color:var(--muted);font-size:12px;margin:8px 0 0;
+}
+#captionList > div{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;
+  background:var(--bg);color:var(--text);font-size:13px;
+}
+#captionList > div button{margin:0;padding:6px 10px;font-size:12px}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:var(--muted);background:var(--bg);padding:12px;border-radius:8px}
 .file-info{margin:8px 0 0;font-size:12px;color:var(--muted)}
 .view-panel[hidden]{display:none !important}
@@ -356,7 +373,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.55</p>
+    <p>Split-screen editor · v0.56</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -580,20 +597,29 @@ progress{width:100%;margin-top:8px}
       </label>
       <fieldset id="timedCaptionsPanel">
         <legend>Timed captions</legend>
-        <label>Caption <input type="text" id="captionText" maxlength="100"></label>
-        <label>Start (seconds) <input type="number" id="captionStart" min="0" step="0.1" value="0"></label>
-        <label>End (seconds) <input type="number" id="captionEnd" min="0" step="0.1" value="3"></label>
+        <p class="caption-hint">Shows on the preview during the start→end range (even if the main overlay panel is off).</p>
+        <label>Caption <input type="text" id="captionText" maxlength="100" placeholder="e.g. Stage 1" autocomplete="off"></label>
+        <label>Start (SS:th)
+          <input id="captionStart" type="text" inputmode="decimal" placeholder="00:00" value="00:00" autocomplete="off">
+        </label>
+        <label>End (SS:th)
+          <input id="captionEnd" type="text" inputmode="decimal" placeholder="00:30" value="00:30" autocomplete="off">
+        </label>
+        <div class="panel-actions">
+          <button type="button" class="secondary" id="captionMarkStart">Mark start at playhead</button>
+          <button type="button" class="secondary" id="captionMarkEnd">Mark end at playhead</button>
+        </div>
         <div class="panel-actions">
           <button type="button" id="captionAdd">Add caption</button>
           <button type="button" class="ghost" id="captionReset">Reset position</button>
         </div>
-        <label><input type="checkbox" id="captionVisible" checked> Show timed captions</label>
+        <label><input type="checkbox" id="captionVisible" checked> Show timed captions on preview</label>
         <div id="captionList"></div>
         <p id="captionStatus" role="status"></p>
         <details class="advanced">
           <summary>More caption position</summary>
           <label>Caption horizontal (%) <input id="captionX" type="range" min="0" max="100" value="50"></label>
-          <label>Caption vertical (%) <input id="captionY" type="range" min="0" max="100" value="97"></label>
+          <label>Caption vertical (%) <input id="captionY" type="range" min="0" max="100" value="88"></label>
         </details>
       </fieldset>
       <fieldset>
@@ -1373,7 +1399,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.55 diagnostic',
+    'ScopeCam Editor v0.56 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1410,7 +1436,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.55-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.56-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -1715,6 +1741,13 @@ function setToolPanel(panelId) {
   document.querySelectorAll('.tool-tab').forEach(btn => {
     btn.setAttribute('aria-selected', btn.dataset.panel === panelId ? 'true' : 'false');
   });
+  if (panelId === 'panelText') {
+    queueMicrotask(() => {
+      const panel = $('panelText');
+      const captionsPanel = $('timedCaptionsPanel');
+      (captionsPanel || panel)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
 }
 document.querySelectorAll('.tool-tab').forEach(btn => {
   btn.addEventListener('click', () => setToolPanel(btn.dataset.panel));
@@ -2270,32 +2303,20 @@ function overlaySettings() {
 }
 
 function drawOverlay(ctx, w, h, split, o, t = 0) {
-  if (!o.on) return;
-  ctx.save();
-  ctx.scale(w / 540, h / 960);
-  const rows = [];
-  if (o.title.on && o.title.text.trim()) rows.push({ key: 'title', text: o.title.text, h: 30 * o.height });
-  // Standalone elapsed timer only — fields are static text.
   const timerText = o.elapsed?.on
     ? elapsedTimerText(t, o.elapsed.start, o.elapsed.end)
     : null;
-  const fields = [];
-  if (o.elapsed?.on && timerText != null) {
-    fields.push({
-      on: true,
-      label: o.elapsed.label || 'Elapsed',
-      text: timerText,
-      type: 'elapsed'
-    });
-  }
-  o.fields.forEach(f => {
-    if (!f.on) return;
-    if (f.label.trim() || f.text.trim()) fields.push(f);
-  });
-  if (fields.length) rows.push({ key: 'fields', h: 62 * o.height });
-  if (o.subtitle.on && o.subtitle.text.trim()) rows.push({ key: 'subtitle', text: o.subtitle.text, h: 30 * o.height });
-  const total = rows.reduce((a, r) => a + r.h, 0) + 4 * Math.max(0, rows.length - 1);
-  let y = o.place === 'top' ? 22 : o.place === 'bottom' ? 960 - total - 22 : Math.max(12, Math.min(948 - total, 960 * split - total / 2));
+  const activeCaption = (o.captionVisible && Array.isArray(o.captions))
+    ? o.captions.filter(c => t >= c.start && t < c.end).slice(-1)[0]
+    : null;
+  // Captions + standalone elapsed can show without the main "Enable overlays" panel.
+  const drawPanel = !!o.on;
+  const drawElapsed = !!(o.elapsed?.on && timerText != null);
+  const drawCaption = !!activeCaption;
+  if (!drawPanel && !drawElapsed && !drawCaption) return;
+
+  ctx.save();
+  ctx.scale(w / 540, h / 960);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
@@ -2320,43 +2341,70 @@ function drawOverlay(ctx, w, h, split, o, t = 0) {
     }
   }
 
-  function text(t, x, y, size, max) {
+  function text(str, x, y, size, max) {
     ctx.fillStyle = o.color;
     ctx.font = 'bold ' + size * o.font + 'px system-ui, sans-serif';
-    ctx.fillText(t, x, y, Math.max(1, max));
+    ctx.fillText(str, x, y, Math.max(1, max));
   }
 
-  for (const row of rows) {
-    const rw = 540 * o.width * (row.key === 'fields' ? 1 : .8);
-    let x = (540 - rw) / 2, ry = y;
-    if (o.independent) {
-      const [px, py] = o.positions[row.key];
-      x = 8 + (524 - rw) * px;
-      ry = 8 + (944 - row.h) * py;
+  if (drawPanel || drawElapsed) {
+    const rows = [];
+    if (drawPanel && o.title.on && o.title.text.trim()) {
+      rows.push({ key: 'title', text: o.title.text, h: 30 * o.height });
     }
-    if (row.key !== 'fields') {
-      panel(x, ry, rw, row.h);
-      text(row.text, x + rw / 2, ry + row.h / 2, 17, rw - 12);
-    } else {
-      const cw = rw / fields.length;
-      if (!o.separate) panel(x, ry, rw, row.h);
-      fields.forEach((f, i) => {
-        if (o.separate) panel(x + cw * i + 2, ry, cw - 4, row.h);
-        const cx = x + cw * (i + .5);
-        text(f.label, cx, ry + row.h * .25, 13, cw - 12);
-        text(f.text, cx, ry + row.h * .66, 26, cw - 12);
+    const fields = [];
+    if (drawElapsed) {
+      fields.push({
+        on: true,
+        label: o.elapsed.label || 'Elapsed',
+        text: timerText,
+        type: 'elapsed'
       });
     }
-    y += row.h + 4;
+    if (drawPanel) {
+      o.fields.forEach(f => {
+        if (!f.on) return;
+        if (f.label.trim() || f.text.trim()) fields.push(f);
+      });
+    }
+    if (fields.length) rows.push({ key: 'fields', h: 62 * o.height });
+    if (drawPanel && o.subtitle.on && o.subtitle.text.trim()) {
+      rows.push({ key: 'subtitle', text: o.subtitle.text, h: 30 * o.height });
+    }
+    const total = rows.reduce((a, r) => a + r.h, 0) + 4 * Math.max(0, rows.length - 1);
+    let y = o.place === 'top' ? 22 : o.place === 'bottom' ? 960 - total - 22 : Math.max(12, Math.min(948 - total, 960 * split - total / 2));
+
+    for (const row of rows) {
+      const rw = 540 * o.width * (row.key === 'fields' ? 1 : .8);
+      let x = (540 - rw) / 2, ry = y;
+      if (o.independent) {
+        const [px, py] = o.positions[row.key];
+        x = 8 + (524 - rw) * px;
+        ry = 8 + (944 - row.h) * py;
+      }
+      if (row.key !== 'fields') {
+        panel(x, ry, rw, row.h);
+        text(row.text, x + rw / 2, ry + row.h / 2, 17, rw - 12);
+      } else {
+        const cw = rw / fields.length;
+        if (!o.separate) panel(x, ry, rw, row.h);
+        fields.forEach((f, i) => {
+          if (o.separate) panel(x + cw * i + 2, ry, cw - 4, row.h);
+          const cx = x + cw * (i + .5);
+          text(f.label, cx, ry + row.h * .25, 13, cw - 12);
+          text(f.text, cx, ry + row.h * .66, 26, cw - 12);
+        });
+      }
+      y += row.h + 4;
+    }
   }
 
-  const active = o.captions.filter(c => t >= c.start && t < c.end).slice(-1)[0];
-  if (active && o.captionVisible) {
+  if (drawCaption) {
     const cw = 540 * o.width * .8, ch = 55;
     const x = 8 + (524 - cw) * o.captionX;
     const yCap = 8 + (944 - ch) * o.captionY;
     panel(x, yCap, cw, ch);
-    text(active.text, x + cw / 2, yCap + ch / 2, 19, cw - 24);
+    text(activeCaption.text, x + cw / 2, yCap + ch / 2, 19, cw - 24);
   }
   ctx.restore();
 }
@@ -2365,7 +2413,16 @@ function refreshOverlay() {
   const c = overlayPreview.getContext('2d');
   c.clearRect(0, 0, 540, 960);
   drawOverlay(c, 540, 960, Number($('layout').value) / 100, overlaySettings(), projectTime(va));
-  $('ovStatus').textContent = $('ovOn').checked ? 'Overlays enabled' : 'Overlays disabled — check Enable overlays to display them.';
+  const ovOn = $('ovOn').checked;
+  const capOn = $('captionVisible')?.checked && captions.length;
+  const elOn = $('elapsedOn')?.checked;
+  if (ovOn) $('ovStatus').textContent = 'Overlays enabled';
+  else if (capOn || elOn) {
+    $('ovStatus').textContent =
+      'Main overlay panel off — timed captions / elapsed can still show from their own toggles.';
+  } else {
+    $('ovStatus').textContent = 'Overlays disabled — enable overlays, captions, or the elapsed timer to display them.';
+  }
 }
 
 function renderCaptions() {
@@ -2373,9 +2430,11 @@ function renderCaptions() {
   el.replaceChildren();
   captions.forEach((c, i) => {
     const row = document.createElement('div');
-    row.textContent = c.start + '–' + c.end + ' s: ' + c.text + ' ';
+    const label = document.createElement('span');
+    label.textContent = formatElapsed(c.start) + '–' + formatElapsed(c.end) + ': ' + c.text;
     const b = document.createElement('button');
     b.type = 'button';
+    b.className = 'ghost';
     b.textContent = 'Remove';
     b.onclick = () => {
       captions.splice(i, 1);
@@ -2383,31 +2442,65 @@ function renderCaptions() {
       refreshOverlay();
       persistEditSettings();
     };
-    row.append(b);
+    row.append(label, b);
     el.append(row);
   });
 }
 
+function setCaptionPoint(which) {
+  const t = Math.max(0, projectTime(va));
+  const startEl = $('captionStart');
+  const endEl = $('captionEnd');
+  if (!startEl || !endEl) return;
+  if (which === 'start') {
+    startEl.value = formatElapsed(t);
+    const endVal = parseElapsedInput(endEl.value);
+    if (!Number.isFinite(endVal) || endVal <= t) {
+      endEl.value = formatElapsed(t + 3);
+    }
+  } else {
+    const startVal = parseElapsedInput(startEl.value);
+    const startSafe = Number.isFinite(startVal) ? startVal : 0;
+    endEl.value = formatElapsed(Math.max(t, startSafe + 0.1));
+  }
+}
+
+$('captionMarkStart')?.addEventListener('click', () => setCaptionPoint('start'));
+$('captionMarkEnd')?.addEventListener('click', () => setCaptionPoint('end'));
+
 $('captionAdd').onclick = () => {
   const text = $('captionText').value.trim();
-  const start = +$('captionStart').value;
-  const end = +$('captionEnd').value;
-  if (!text || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
-    $('captionStatus').textContent = 'Enter text and a valid time range.';
+  let start = parseElapsedInput($('captionStart').value);
+  let end = parseElapsedInput($('captionEnd').value);
+  if (!Number.isFinite(start)) start = 0;
+  if (!Number.isFinite(end)) end = start + 3;
+  $('captionStart').value = formatElapsed(start);
+  $('captionEnd').value = formatElapsed(end);
+  if (!text || end <= start) {
+    $('captionStatus').textContent = 'Enter text and a valid start/end range (SS:th).';
     return;
   }
   captions.push({ text, start, end });
   $('captionText').value = '';
-  $('captionStatus').textContent = 'Caption added.';
+  $('captionVisible').checked = true;
+  $('captionStatus').textContent =
+    'Caption added — it shows on the preview from ' + formatElapsed(start) +
+    ' to ' + formatElapsed(end) + '. Scrub/play to that range to see it.';
   renderCaptions();
   refreshOverlay();
   persistEditSettings();
 };
 $('captionReset').onclick = () => {
   $('captionX').value = 50;
-  $('captionY').value = 97;
+  $('captionY').value = 88;
   refreshOverlay();
 };
+['captionStart', 'captionEnd'].forEach(id => {
+  $(id)?.addEventListener('change', () => {
+    const parsed = parseElapsedInput($(id).value);
+    $(id).value = formatElapsed(Number.isFinite(parsed) ? parsed : 0);
+  });
+});
 
 function setElapsedPoint(which) {
   const t = Math.max(0, projectTime(va));
@@ -4339,17 +4432,15 @@ function restoreEditSettings() {
     if (hadLegacyElapsed && $('elapsedOn') && legacyFields.elapsedOn !== false) {
       $('elapsedOn').checked = true;
     }
-    // Normalize elapsed inputs to SS:th after restore (supports older decimal saves).
-    const startEl = $('elapsedStart');
-    const endEl = $('elapsedEnd');
-    if (startEl) {
-      const s = parseElapsedInput(startEl.value);
-      startEl.value = formatElapsed(Number.isFinite(s) ? s : 0);
-    }
-    if (endEl) {
-      const e = parseElapsedInput(endEl.value);
-      endEl.value = formatElapsed(Number.isFinite(e) ? e : 0);
-    }
+    // Normalize elapsed / caption inputs to SS:th after restore (supports older decimal saves).
+    ['elapsedStart', 'elapsedEnd', 'captionStart', 'captionEnd'].forEach(id => {
+      const el = $(id);
+      if (!el) return;
+      const n = parseElapsedInput(el.value);
+      el.value = formatElapsed(Number.isFinite(n) ? n : 0);
+    });
+    if (!$('captionStart')?.value) $('captionStart').value = '00:00';
+    if (!$('captionEnd')?.value) $('captionEnd').value = '00:30';
     offsetA = Number(data.offsetA) || 0;
     offsetB = Number(data.offsetB) || 0;
     $('offsetA').value = offsetA;
