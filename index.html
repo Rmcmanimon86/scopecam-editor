@@ -356,7 +356,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.53</p>
+    <p>Split-screen editor · v0.54</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -1388,7 +1388,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.53 diagnostic',
+    'ScopeCam Editor v0.54 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1425,7 +1425,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.53-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.54-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -3132,16 +3132,111 @@ async function extractAacAdtsFromContainer(file, maxSeconds, preloadedBuffer) {
   });
 }
 
+function splitAdtsFrames(adtsBuffer) {
+  const u8 = new Uint8Array(adtsBuffer);
+  const frames = [];
+  let i = 0;
+  while (i + 7 < u8.length) {
+    if (u8[i] !== 0xff || (u8[i + 1] & 0xf0) !== 0xf0) {
+      i++;
+      continue;
+    }
+    const len = ((u8[i + 3] & 0x03) << 11) | (u8[i + 4] << 3) | ((u8[i + 5] & 0xe0) >> 5);
+    if (len < 7 || i + len > u8.length) {
+      i++;
+      continue;
+    }
+    frames.push(u8.subarray(i, i + len));
+    i += len;
+  }
+  return frames;
+}
+
+function concatFloat32(parts) {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Float32Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+function withTimeout(promise, ms, message) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      value => { clearTimeout(timer); resolve(value); },
+      err => { clearTimeout(timer); reject(err); }
+    );
+  });
+}
+
+/** Decode ADTS in small batches — Safari hangs on one giant decodeAudioData of long MOVs. */
+async function decodeAdtsInChunks(adts, frameCount, onStatus, fileName) {
+  const frames = splitAdtsFrames(adts);
+  if (!frames.length) throw new Error('No ADTS frames to decode.');
+  const batchSize = 350; // ~7–8s of AAC @ 48kHz / 1024-sample frames
+  const pcmParts = [];
+  let sampleRate = 48000;
+  let channels = 1;
+  for (let start = 0; start < frames.length; start += batchSize) {
+    const batch = frames.slice(start, start + batchSize);
+    let total = 0;
+    for (const f of batch) total += f.byteLength;
+    const packed = new Uint8Array(total);
+    let offset = 0;
+    for (const f of batch) {
+      packed.set(f, offset);
+      offset += f.byteLength;
+    }
+    const done = Math.min(frames.length, start + batch.length);
+    if (onStatus) {
+      onStatus(
+        'Decoding audio ' + done + '/' + frames.length +
+        ' frames from “' + (fileName || 'clip') + '”…'
+      );
+    }
+    const buf = await withTimeout(
+      decodeAudioDataFromArrayBuffer(packed.buffer, 'audio/aac'),
+      20000,
+      'Audio decode timed out on this batch. Try a shorter clip or mark start/end manually.'
+    );
+    sampleRate = buf.sampleRate || sampleRate;
+    channels = buf.numberOfChannels || channels;
+    pcmParts.push(monoFromBuffer(buf));
+    await yieldToBrowser(30);
+  }
+  const samples = concatFloat32(pcmParts);
+  return makeMonoAudioBuffer(samples, sampleRate);
+}
+
 async function decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer) {
   if (onStatus) onStatus(`Demuxing audio track from “${file.name}” (iPhone/MOV-friendly)…`);
   const { adts, frameCount } = await extractAacAdtsFromContainer(file, maxSeconds, preloadedBuffer);
+  // Long clips: chunked decode. Short clips: one-shot is fine.
+  if (frameCount > 600) {
+    if (onStatus) onStatus(`Decoding ${frameCount} demuxed AAC frames in batches from “${file.name}”…`);
+    return await decodeAdtsInChunks(adts, frameCount, onStatus, file.name);
+  }
   if (onStatus) onStatus(`Decoding ${frameCount} demuxed AAC frames from “${file.name}”…`);
   try {
-    return await decodeAudioDataFromArrayBuffer(adts, 'audio/aac');
+    return await withTimeout(
+      decodeAudioDataFromArrayBuffer(adts, 'audio/aac'),
+      25000,
+      'Audio decode timed out. Try Auto from beeps again, or mark start/end manually.'
+    );
   } catch (e) {
+    if (/timed out/i.test(String(e && e.message))) throw e;
     // Some browsers want an explicit AAC blob type.
     const typed = await new Blob([adts], { type: 'audio/aac' }).arrayBuffer();
-    return await decodeAudioDataFromArrayBuffer(typed, 'audio/aac');
+    return await withTimeout(
+      decodeAudioDataFromArrayBuffer(typed, 'audio/aac'),
+      25000,
+      'Audio decode timed out. Try Auto from beeps again, or mark start/end manually.'
+    );
   }
 }
 
@@ -3553,22 +3648,32 @@ async function detectBeepsInClip(id, onStatus) {
   const state = states[id];
   if (!state?.file) throw new Error(label + ' clip is missing.');
   if (onStatus) onStatus('Listening for beeps in ' + label + '…');
-  // Analyze enough of the clip for a full stage (most shot timers finish well under 3 min).
-  const maxSeconds = Math.min(240, Math.max(30, (Number.isFinite(state.duration) ? state.duration : 90) + 2));
-  const buf = await decodeFileAudio(state, maxSeconds, onStatus);
-  const targetRate = 8000;
-  const raw = downsample(monoFromBuffer(buf), buf.sampleRate, targetRate);
-  const peaks = findBeepPeaks(raw, targetRate, { minSeparationSec: 0.3, cutoffHz: 1300 });
-  const clarity = peaks.length
-    ? peaks.slice(0, 4).reduce((s, p) => s + p.score, 0) / Math.min(4, peaks.length)
-    : 0;
-  return {
-    id,
-    label,
-    peaks,
-    clarity,
-    duration: buf.duration
-  };
+  // Cap analysis so Safari does not hang decoding a full long iPhone MOV.
+  // Shot-timer start/stop beeps are almost always in the first ~90s.
+  const clipDur = Number.isFinite(state.duration) ? state.duration : 90;
+  const maxSeconds = Math.min(90, Math.max(20, Math.min(clipDur, 90) + 1));
+  const work = (async () => {
+    const buf = await decodeFileAudio(state, maxSeconds, onStatus);
+    const targetRate = 8000;
+    const raw = downsample(monoFromBuffer(buf), buf.sampleRate, targetRate);
+    const peaks = findBeepPeaks(raw, targetRate, { minSeparationSec: 0.3, cutoffHz: 1300 });
+    const clarity = peaks.length
+      ? peaks.slice(0, 4).reduce((s, p) => s + p.score, 0) / Math.min(4, peaks.length)
+      : 0;
+    return {
+      id,
+      label,
+      peaks,
+      clarity,
+      duration: buf.duration
+    };
+  })();
+  return withTimeout(
+    work,
+    90000,
+    'Beep detect timed out on ' + label +
+      '. Try the other clip, a shorter trim, or mark start/end manually.'
+  );
 }
 
 async function autoMarkElapsedFromBeeps() {
@@ -3613,6 +3718,14 @@ async function autoMarkElapsedFromBeeps() {
           states[other].buffer = saved;
           states[other].bufferPromise = Promise.resolve(saved);
         }
+      }
+      // Auto: stop after the first clip that already has a clear start+stop pair.
+      if (
+        source === 'auto' &&
+        results.length &&
+        results[results.length - 1].peaks.length >= 2
+      ) {
+        break;
       }
       await yieldToBrowser(80);
     }
