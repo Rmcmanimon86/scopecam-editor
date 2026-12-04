@@ -384,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.63</p>
+    <p>Split-screen editor · v0.64</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -1423,7 +1423,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.63 diagnostic',
+    'ScopeCam Editor v0.64 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value + ( $('audio').value === 'blend' ? (' blend=' + ($('audioBlend')?.value || '50')) : ''),
     'Element mute/paused: A muted=' + va.muted + ' paused=' + va.paused + ' | B muted=' + vb.muted + ' paused=' + vb.paused,
@@ -1463,7 +1463,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.63-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.64-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2278,6 +2278,7 @@ const captions = [];
 let beepDetectGeneration = 0;
 let beepDetectActive = false;
 let audioCtx = null, audioNodes = null, audioGains = null;
+let exporting = false, cancelExport = false, exportUrl = null;
 
 /** Format elapsed time as SS:th (seconds : tenths+hundredths). */
 function formatElapsed(seconds) {
@@ -2843,7 +2844,11 @@ function audioMode() {
   const blend = audioBlendValue();
   updateAudioBlendLabel();
   if (audioGains) applyExportAudioGains(mode, blend);
-  applyElementMutePolicy(mode, blend, { forceMuted: !!exporting && mode === 'blend' && isLikelyIOS() });
+  // Never unmute both playing videos on iOS. During blend export keep both muted for decode.
+  const exportActive = typeof exporting !== 'undefined' && !!exporting;
+  applyElementMutePolicy(mode, blend, {
+    forceMuted: exportActive && mode === 'blend' && isLikelyIOS()
+  });
 }
 
 async function ensureVideosPlayingForExport() {
@@ -2863,7 +2868,7 @@ $('audioBlend')?.addEventListener('input', () => {
   audioMode();
 });
 $('audioBlend')?.addEventListener('change', () => persistEditSettings());
-audioMode();
+try { audioMode(); } catch (e) { console.warn('audioMode init failed', e); }
 
 function playbackStatus() {
   transport.textContent = 'Top: ' + (ordered()[0].paused ? 'paused' : 'playing') + ' | Bottom: ' + (ordered()[1].paused ? 'paused' : 'playing');
@@ -4380,8 +4385,6 @@ $('autoSync').onclick = async () => {
 };
 
 /* ---------- Export ---------- */
-let exporting = false, cancelExport = false, exportUrl = null;
-
 function ensureExportAudioGraph() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) throw Error('Audio capture unavailable; try muted export.');
