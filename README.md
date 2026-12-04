@@ -16,4 +16,9 @@ Browser-based dual-camera editor for aligning two recordings of the same event i
 - Diagnostics on a separate tab
 - Experimental 9:16 export via MediaRecorder
 
+## Live URLs (GitHub Pages)
+- **Latest (bookmark this):** https://rmcmanimon86.github.io/scopecam-editor/
+- Same build mirror: https://rmcmanimon86.github.io/scopecam-editor/app/latest/
+- Versioned snapshots stay under `/app/v0XX/` (e.g. `/app/v057/`)
+
 Open `index.html` locally or serve the folder over HTTP (required for some browsers to decode video/audio). Auto-sync demux loads `mp4box.min.js` from the same folder.

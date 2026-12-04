@@ -83,9 +83,20 @@ legend{padding:0 6px;color:var(--text);font-weight:600}
 #captionList > div{
   display:flex;align-items:center;justify-content:space-between;gap:8px;
   margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;
-  background:var(--bg);color:var(--text);font-size:13px;
+  background:var(--bg);color:var(--text);font-size:13px;cursor:pointer;
+}
+#captionList > div.editing{
+  border-color:rgba(125,186,149,.55);background:rgba(125,186,149,.1);
 }
 #captionList > div button{margin:0;padding:6px 10px;font-size:12px}
+#overlayPlayheadHint{
+  margin:8px 12px 0;padding:8px 10px;border-radius:8px;
+  background:rgba(125,186,149,.1);border:1px solid rgba(125,186,149,.28);
+  color:var(--text);font-size:12px;font-weight:650;line-height:1.35;
+}
+#overlayPlayheadHint:empty,#overlayPlayheadHint[hidden]{display:none !important}
+#exportRetryRow{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+#exportRetryRow[hidden]{display:none !important}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:var(--muted);background:var(--bg);padding:12px;border-radius:8px}
 .file-info{margin:8px 0 0;font-size:12px;color:var(--muted)}
 .view-panel[hidden]{display:none !important}
@@ -373,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.56</p>
+    <p>Split-screen editor · v0.57</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -413,6 +424,7 @@ progress{width:100%;margin-top:8px}
         </div>
       </div>
       <div id="stage"></div>
+      <p id="overlayPlayheadHint" role="status" hidden></p>
     </div>
     <div class="transport">
       <div class="transport-row">
@@ -584,7 +596,7 @@ progress{width:100%;margin-top:8px}
 
   <section id="panelText" class="tool-panel" data-tool-panel hidden>
     <h2>Text & overlays</h2>
-    <p class="panel-lead">Captions, elapsed timer, titles, and fields.</p>
+    <p class="panel-lead">Captions and elapsed timer first. Titles and fields are under More text &amp; styling.</p>
     <div id="overlayControls">
       <label style="background:rgba(125,186,149,.12);padding:12px;border-radius:8px;font-weight:700;color:var(--text)"><input type="checkbox" id="ovOn"> Enable overlays</label>
       <p id="ovStatus" role="status">Overlays disabled</p>
@@ -597,7 +609,7 @@ progress{width:100%;margin-top:8px}
       </label>
       <fieldset id="timedCaptionsPanel">
         <legend>Timed captions</legend>
-        <p class="caption-hint">Shows on the preview during the start→end range (even if the main overlay panel is off).</p>
+        <p class="caption-hint">Shows on the preview during the start→end range (even if the main overlay panel is off). Tap a listed caption to edit it.</p>
         <label>Caption <input type="text" id="captionText" maxlength="100" placeholder="e.g. Stage 1" autocomplete="off"></label>
         <label>Start (SS:th)
           <input id="captionStart" type="text" inputmode="decimal" placeholder="00:00" value="00:00" autocomplete="off">
@@ -611,6 +623,7 @@ progress{width:100%;margin-top:8px}
         </div>
         <div class="panel-actions">
           <button type="button" id="captionAdd">Add caption</button>
+          <button type="button" class="ghost" id="captionCancelEdit" hidden>Cancel edit</button>
           <button type="button" class="ghost" id="captionReset">Reset position</button>
         </div>
         <label><input type="checkbox" id="captionVisible" checked> Show timed captions on preview</label>
@@ -648,40 +661,41 @@ progress{width:100%;margin-top:8px}
           </label>
           <div class="panel-actions">
             <button type="button" id="elapsedDetectBeeps">Detect beeps</button>
+            <button type="button" class="ghost" id="elapsedCancelBeeps" hidden>Cancel</button>
           </div>
         </details>
         <p id="elapsedStatus" role="status">Timer counts from start → end. Before start it stays hidden; after end it freezes on the final time.</p>
       </fieldset>
-      <fieldset>
-        <legend>Title</legend>
-        <label><input type="checkbox" id="ov_title_on"> Show title</label>
-        <label>Text <input type="text" id="ov_title_text" maxlength="80" value="" placeholder="Title"></label>
-      </fieldset>
-      <fieldset>
-        <legend>Subtitle</legend>
-        <label><input type="checkbox" id="ov_subtitle_on"> Show subtitle</label>
-        <label>Text <input type="text" id="ov_subtitle_text" maxlength="80" value="" placeholder="Subtitle"></label>
-      </fieldset>
-      <fieldset>
-        <legend>Field 1</legend>
-        <label><input type="checkbox" id="ov_one_on"> Show field 1</label>
-        <label>Label <input type="text" id="ov_one_label" maxlength="24" value="" placeholder="Label"></label>
-        <label>Text <input type="text" id="ov_one_text" maxlength="80" value="" placeholder="Text"></label>
-      </fieldset>
-      <fieldset>
-        <legend>Field 2</legend>
-        <label><input type="checkbox" id="ov_two_on"> Show field 2</label>
-        <label>Label <input type="text" id="ov_two_label" maxlength="24" value="" placeholder="Label"></label>
-        <label>Text <input type="text" id="ov_two_text" maxlength="80" value="" placeholder="Text"></label>
-      </fieldset>
-      <fieldset>
-        <legend>Field 3</legend>
-        <label><input type="checkbox" id="ov_three_on"> Show field 3</label>
-        <label>Label <input type="text" id="ov_three_label" maxlength="24" value="" placeholder="Label"></label>
-        <label>Text <input type="text" id="ov_three_text" maxlength="80" value="" placeholder="Text"></label>
-      </fieldset>
-      <details class="advanced">
-        <summary>More styling</summary>
+      <details class="advanced" id="moreTextStyling">
+        <summary>More text &amp; styling</summary>
+        <fieldset>
+          <legend>Title</legend>
+          <label><input type="checkbox" id="ov_title_on"> Show title</label>
+          <label>Text <input type="text" id="ov_title_text" maxlength="80" value="" placeholder="Title"></label>
+        </fieldset>
+        <fieldset>
+          <legend>Subtitle</legend>
+          <label><input type="checkbox" id="ov_subtitle_on"> Show subtitle</label>
+          <label>Text <input type="text" id="ov_subtitle_text" maxlength="80" value="" placeholder="Subtitle"></label>
+        </fieldset>
+        <fieldset>
+          <legend>Field 1</legend>
+          <label><input type="checkbox" id="ov_one_on"> Show field 1</label>
+          <label>Label <input type="text" id="ov_one_label" maxlength="24" value="" placeholder="Label"></label>
+          <label>Text <input type="text" id="ov_one_text" maxlength="80" value="" placeholder="Text"></label>
+        </fieldset>
+        <fieldset>
+          <legend>Field 2</legend>
+          <label><input type="checkbox" id="ov_two_on"> Show field 2</label>
+          <label>Label <input type="text" id="ov_two_label" maxlength="24" value="" placeholder="Label"></label>
+          <label>Text <input type="text" id="ov_two_text" maxlength="80" value="" placeholder="Text"></label>
+        </fieldset>
+        <fieldset>
+          <legend>Field 3</legend>
+          <label><input type="checkbox" id="ov_three_on"> Show field 3</label>
+          <label>Label <input type="text" id="ov_three_label" maxlength="24" value="" placeholder="Label"></label>
+          <label>Text <input type="text" id="ov_three_text" maxlength="80" value="" placeholder="Text"></label>
+        </fieldset>
         <label>Border color <input type="color" id="ovBorder" value="#16a7ff"></label>
         <label>Text color <input type="color" id="ovText" value="#ffffff"></label>
         <label>Background opacity <input type="range" id="ovOpacity" min="0" max="1" step="0.05" value="0.9"></label>
@@ -717,7 +731,7 @@ progress{width:100%;margin-top:8px}
 
   <section id="panelExport" class="tool-panel" data-tool-panel hidden>
     <h2>Export</h2>
-    <p class="export-warn">Keep Safari open and this screen visible. Switching apps or locking the phone usually cancels the export. Finished exports auto-save to Saved on this device.</p>
+    <p class="export-warn">Keep Safari open, this screen visible, and the phone awake. Switching apps, locking the phone, or backgrounding the tab usually cancels the export. Finished exports auto-save to Saved on this device.</p>
     <p class="panel-lead">Use the bar at the bottom to export, download, or retry save.</p>
     <label>Resolution
       <select id="resolution">
@@ -728,6 +742,10 @@ progress{width:100%;margin-top:8px}
     <p id="estimate"></p>
     <progress id="exportProgress" max="1" value="0" hidden></progress>
     <p id="exportStatus" role="status"></p>
+    <div id="exportRetryRow" hidden>
+      <button type="button" id="exportRetry" class="secondary">Retry export</button>
+      <button type="button" id="exportDismissFail" class="ghost">Dismiss</button>
+    </div>
   </section>
 </div>
 
@@ -1399,7 +1417,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.56 diagnostic',
+    'ScopeCam Editor v0.57 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1436,7 +1454,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.56-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.57-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2208,6 +2226,8 @@ overlayPreview.width = 540;
 overlayPreview.height = 960;
 stage.append(overlayPreview);
 const captions = [];
+let beepDetectGeneration = 0;
+let beepDetectActive = false;
 
 /** Format elapsed time as SS:th (seconds : tenths+hundredths). */
 function formatElapsed(seconds) {
@@ -2254,13 +2274,69 @@ function elapsedTimerText(projectT, start, end) {
 
 function updateElapsedStatus() {
   const el = $('elapsedStatus');
-  if (!el) return;
+  if (!el || beepDetectActive) return;
   const [start, end] = elapsedRange();
   const span = Math.max(0, end - start);
-  el.textContent = $('elapsedOn')?.checked
+  const t = projectTime(va);
+  let base = $('elapsedOn')?.checked
     ? ('Counts ' + formatElapsed(start) + ' → ' + formatElapsed(end) +
       ' (span ' + formatElapsed(span) + '). Hidden before start; freezes after end.')
     : 'Elapsed timer hidden. Enable it to show SS:th in the overlay panel.';
+  if ($('elapsedOn')?.checked && Number.isFinite(t)) {
+    if (t < start - 1e-4) {
+      base += ' Playhead is before start — scrub to ' + formatElapsed(start) + '+ to see it.';
+    } else if (t >= end - 1e-4) {
+      base += ' Playhead is past end — timer is frozen on the final time.';
+    }
+  }
+  el.textContent = base;
+}
+
+function updateOverlayPlayheadHint() {
+  const hint = $('overlayPlayheadHint');
+  if (!hint) return;
+  const t = projectTime(va);
+  const bits = [];
+  if ($('captionVisible')?.checked && captions.length) {
+    const active = captions.filter(c => t >= c.start && t < c.end).slice(-1)[0];
+    if (active) {
+      bits.push('Caption “' + active.text + '” is on screen now.');
+    } else {
+      const next = captions
+        .slice()
+        .sort((a, b) => a.start - b.start)
+        .find(c => c.start > t);
+      const prev = captions
+        .slice()
+        .sort((a, b) => b.end - a.end)
+        .find(c => c.end <= t);
+      if (next) {
+        bits.push(
+          'Caption “' + next.text + '” at ' + formatElapsed(next.start) +
+          '–' + formatElapsed(next.end) + ' — scrub there to see it.'
+        );
+      } else if (prev) {
+        bits.push(
+          'Last caption “' + prev.text + '” ended at ' + formatElapsed(prev.end) + '.'
+        );
+      }
+    }
+  }
+  if ($('elapsedOn')?.checked) {
+    const [start, end] = elapsedRange();
+    if (t < start - 1e-4) {
+      bits.push('Elapsed timer starts at ' + formatElapsed(start) + '.');
+    } else if (t >= end - 1e-4) {
+      bits.push('Elapsed timer finished at ' + formatElapsed(end) + '.');
+    }
+  }
+  if (!bits.length) {
+    hint.hidden = true;
+    hint.textContent = '';
+    return;
+  }
+  hint.hidden = false;
+  hint.textContent = bits.join(' ');
 }
 
 function overlaySettings() {
@@ -2423,6 +2499,41 @@ function refreshOverlay() {
   } else {
     $('ovStatus').textContent = 'Overlays disabled — enable overlays, captions, or the elapsed timer to display them.';
   }
+  updateOverlayPlayheadHint();
+}
+
+let editingCaptionIndex = null;
+
+function setCaptionEditorMode(index) {
+  editingCaptionIndex = Number.isInteger(index) ? index : null;
+  const addBtn = $('captionAdd');
+  const cancelBtn = $('captionCancelEdit');
+  if (editingCaptionIndex == null) {
+    if (addBtn) addBtn.textContent = 'Add caption';
+    if (cancelBtn) cancelBtn.hidden = true;
+    return;
+  }
+  if (addBtn) addBtn.textContent = 'Save caption';
+  if (cancelBtn) cancelBtn.hidden = false;
+}
+
+function loadCaptionIntoForm(index) {
+  const c = captions[index];
+  if (!c) return;
+  $('captionText').value = c.text;
+  $('captionStart').value = formatElapsed(c.start);
+  $('captionEnd').value = formatElapsed(c.end);
+  setCaptionEditorMode(index);
+  $('captionStatus').textContent =
+    'Editing caption ' + (index + 1) + '. Adjust text/range, then Save — or Cancel edit.';
+  renderCaptions();
+}
+
+function clearCaptionForm() {
+  $('captionText').value = '';
+  $('captionStart').value = '00:00';
+  $('captionEnd').value = '00:30';
+  setCaptionEditorMode(null);
 }
 
 function renderCaptions() {
@@ -2430,19 +2541,26 @@ function renderCaptions() {
   el.replaceChildren();
   captions.forEach((c, i) => {
     const row = document.createElement('div');
+    if (editingCaptionIndex === i) row.classList.add('editing');
     const label = document.createElement('span');
     label.textContent = formatElapsed(c.start) + '–' + formatElapsed(c.end) + ': ' + c.text;
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'ghost';
     b.textContent = 'Remove';
-    b.onclick = () => {
+    b.onclick = e => {
+      e.stopPropagation();
+      if (editingCaptionIndex === i) clearCaptionForm();
+      else if (editingCaptionIndex != null && editingCaptionIndex > i) {
+        setCaptionEditorMode(editingCaptionIndex - 1);
+      }
       captions.splice(i, 1);
       renderCaptions();
       refreshOverlay();
       persistEditSettings();
     };
     row.append(label, b);
+    row.onclick = () => loadCaptionIntoForm(i);
     el.append(row);
   });
 }
@@ -2463,6 +2581,10 @@ function setCaptionPoint(which) {
     const startSafe = Number.isFinite(startVal) ? startVal : 0;
     endEl.value = formatElapsed(Math.max(t, startSafe + 0.1));
   }
+  if (editingCaptionIndex != null) {
+    $('captionStatus').textContent =
+      'Range updated for edit — tap Save caption to keep the change.';
+  }
 }
 
 $('captionMarkStart')?.addEventListener('click', () => setCaptionPoint('start'));
@@ -2480,16 +2602,28 @@ $('captionAdd').onclick = () => {
     $('captionStatus').textContent = 'Enter text and a valid start/end range (SS:th).';
     return;
   }
-  captions.push({ text, start, end });
-  $('captionText').value = '';
+  if (editingCaptionIndex != null && captions[editingCaptionIndex]) {
+    captions[editingCaptionIndex] = { text, start, end };
+    $('captionStatus').textContent =
+      'Caption updated — shows from ' + formatElapsed(start) +
+      ' to ' + formatElapsed(end) + '.';
+  } else {
+    captions.push({ text, start, end });
+    $('captionStatus').textContent =
+      'Caption added — it shows on the preview from ' + formatElapsed(start) +
+      ' to ' + formatElapsed(end) + '. Scrub/play to that range to see it.';
+  }
   $('captionVisible').checked = true;
-  $('captionStatus').textContent =
-    'Caption added — it shows on the preview from ' + formatElapsed(start) +
-    ' to ' + formatElapsed(end) + '. Scrub/play to that range to see it.';
+  clearCaptionForm();
   renderCaptions();
   refreshOverlay();
   persistEditSettings();
 };
+$('captionCancelEdit')?.addEventListener('click', () => {
+  clearCaptionForm();
+  $('captionStatus').textContent = 'Edit cancelled.';
+  renderCaptions();
+});
 $('captionReset').onclick = () => {
   $('captionX').value = 50;
   $('captionY').value = 88;
@@ -2534,6 +2668,7 @@ $('elapsedResetRange')?.addEventListener('click', () => {
   persistEditSettings();
 });
 $('elapsedDetectBeeps')?.addEventListener('click', () => { autoMarkElapsedFromBeeps(); });
+$('elapsedCancelBeeps')?.addEventListener('click', () => { cancelBeepDetect(); });
 $('elapsedBeepSource')?.addEventListener('change', () => persistEditSettings());
 ['elapsedOn', 'elapsedLabel', 'elapsedStart', 'elapsedEnd'].forEach(id => {
   $(id)?.addEventListener('input', () => {
@@ -3243,15 +3378,24 @@ function withTimeout(promise, ms, message) {
   });
 }
 
+function assertBeepDetectActive(generation) {
+  if (!beepDetectActive || generation !== beepDetectGeneration) {
+    throw new Error('Beep detect cancelled.');
+  }
+}
+
 /** Decode ADTS in small batches — Safari hangs on one giant decodeAudioData of long MOVs. */
-async function decodeAdtsInChunks(adts, frameCount, onStatus, fileName) {
+async function decodeAdtsInChunks(adts, frameCount, onStatus, fileName, generation) {
   const frames = splitAdtsFrames(adts);
   if (!frames.length) throw new Error('No ADTS frames to decode.');
   const batchSize = 350; // ~7–8s of AAC @ 48kHz / 1024-sample frames
+  const totalBatches = Math.ceil(frames.length / batchSize);
+  const approxSec = frames.length * 1024 / 48000;
   const pcmParts = [];
   let sampleRate = 48000;
   let channels = 1;
-  for (let start = 0; start < frames.length; start += batchSize) {
+  for (let start = 0, batchIndex = 0; start < frames.length; start += batchSize, batchIndex++) {
+    if (generation != null) assertBeepDetectActive(generation);
     const batch = frames.slice(start, start + batchSize);
     let total = 0;
     for (const f of batch) total += f.byteLength;
@@ -3262,10 +3406,12 @@ async function decodeAdtsInChunks(adts, frameCount, onStatus, fileName) {
       offset += f.byteLength;
     }
     const done = Math.min(frames.length, start + batch.length);
+    const coveredSec = Math.round(done * 1024 / 48000);
     if (onStatus) {
       onStatus(
-        'Decoding audio ' + done + '/' + frames.length +
-        ' frames from “' + (fileName || 'clip') + '”…'
+        'Decoding batch ' + (batchIndex + 1) + '/' + totalBatches +
+        ' (~' + coveredSec + 's of ~' + Math.round(approxSec) + 's) from “' +
+        (fileName || 'clip') + '”…'
       );
     }
     const buf = await withTimeout(
@@ -3273,6 +3419,7 @@ async function decodeAdtsInChunks(adts, frameCount, onStatus, fileName) {
       20000,
       'Audio decode timed out on this batch. Try a shorter clip or mark start/end manually.'
     );
+    if (generation != null) assertBeepDetectActive(generation);
     sampleRate = buf.sampleRate || sampleRate;
     channels = buf.numberOfChannels || channels;
     pcmParts.push(monoFromBuffer(buf));
@@ -3282,13 +3429,15 @@ async function decodeAdtsInChunks(adts, frameCount, onStatus, fileName) {
   return makeMonoAudioBuffer(samples, sampleRate);
 }
 
-async function decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer) {
+async function decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer, generation) {
+  if (generation != null) assertBeepDetectActive(generation);
   if (onStatus) onStatus(`Demuxing audio track from “${file.name}” (iPhone/MOV-friendly)…`);
   const { adts, frameCount } = await extractAacAdtsFromContainer(file, maxSeconds, preloadedBuffer);
+  if (generation != null) assertBeepDetectActive(generation);
   // Long clips: chunked decode. Short clips: one-shot is fine.
   if (frameCount > 600) {
     if (onStatus) onStatus(`Decoding ${frameCount} demuxed AAC frames in batches from “${file.name}”…`);
-    return await decodeAdtsInChunks(adts, frameCount, onStatus, file.name);
+    return await decodeAdtsInChunks(adts, frameCount, onStatus, file.name, generation);
   }
   if (onStatus) onStatus(`Decoding ${frameCount} demuxed AAC frames from “${file.name}”…`);
   try {
@@ -3555,14 +3704,16 @@ async function decodeAudioViaElement(file, maxSeconds) {
   }
 }
 
-async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
+async function decodeFileAudio(fileState, maxSeconds = 60, onStatus, generation) {
   const file = fileState.file || fileState;
   const errors = [];
   const preferDemux = likelyContainerNeedsDemux(file) || (file.size || 0) > 12 * 1048576;
   const large = (file.size || 0) > 40 * 1048576;
+  if (generation != null) assertBeepDetectActive(generation);
 
   // One working ArrayBuffer for THIS clip only. Never keep a second full-file slice.
   let preloadedBuffer = await getWorkingArrayBuffer(fileState, onStatus);
+  if (generation != null) assertBeepDetectActive(generation);
 
   async function refreshPreloaded() {
     preloadedBuffer = await getWorkingArrayBuffer(fileState, onStatus);
@@ -3571,11 +3722,14 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
 
   if (preferDemux) {
     try {
-      const audioBuf = await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
+      const audioBuf = await decodeAudioViaContainerDemux(
+        file, maxSeconds, onStatus, preloadedBuffer, generation
+      );
       preloadedBuffer = null;
       await yieldToBrowser();
       return audioBuf;
     } catch (demuxErr) {
+      if (/cancelled/i.test(String(demuxErr && demuxErr.message))) throw demuxErr;
       errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
       preloadedBuffer = null;
       if (onStatus) {
@@ -3588,6 +3742,7 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
   // Avoid direct decode of huge .mov containers (needs another full decode of video bytes).
   if (!large && (!preferDemux || (file.size || 0) <= 40 * 1048576)) {
     try {
+      if (generation != null) assertBeepDetectActive(generation);
       if (onStatus && preferDemux) onStatus(`Trying direct audio decode for “${file.name}”…`);
       if (!preloadedBuffer) await refreshPreloaded();
       const audioBuf = await decodeAudioDataFromFile(file, preloadedBuffer);
@@ -3595,6 +3750,7 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
       await yieldToBrowser();
       return audioBuf;
     } catch (directErr) {
+      if (/cancelled/i.test(String(directErr && directErr.message))) throw directErr;
       errors.push('direct: ' + (directErr && directErr.message ? directErr.message : directErr));
       preloadedBuffer = null;
       try { await refreshPreloaded(); } catch (e) {}
@@ -3603,11 +3759,15 @@ async function decodeFileAudio(fileState, maxSeconds = 60, onStatus) {
 
   if (!preferDemux) {
     try {
+      if (generation != null) assertBeepDetectActive(generation);
       if (!preloadedBuffer) await refreshPreloaded();
-      const audioBuf = await decodeAudioViaContainerDemux(file, maxSeconds, onStatus, preloadedBuffer);
+      const audioBuf = await decodeAudioViaContainerDemux(
+        file, maxSeconds, onStatus, preloadedBuffer, generation
+      );
       preloadedBuffer = null;
       return audioBuf;
     } catch (demuxErr) {
+      if (/cancelled/i.test(String(demuxErr && demuxErr.message))) throw demuxErr;
       errors.push('demux: ' + (demuxErr && demuxErr.message ? demuxErr.message : demuxErr));
       preloadedBuffer = null;
     }
@@ -3712,17 +3872,19 @@ function mediaTimeToProjectTime(id, mediaTime) {
   return Math.max(0, mediaTime - clipMediaOffset(id));
 }
 
-async function detectBeepsInClip(id, onStatus) {
+async function detectBeepsInClip(id, onStatus, generation) {
   const label = id === 'a' ? 'Top' : 'Bottom';
   const state = states[id];
   if (!state?.file) throw new Error(label + ' clip is missing.');
+  assertBeepDetectActive(generation);
   if (onStatus) onStatus('Listening for beeps in ' + label + '…');
   // Cap analysis so Safari does not hang decoding a full long iPhone MOV.
   // Shot-timer start/stop beeps are almost always in the first ~90s.
   const clipDur = Number.isFinite(state.duration) ? state.duration : 90;
   const maxSeconds = Math.min(90, Math.max(20, Math.min(clipDur, 90) + 1));
   const work = (async () => {
-    const buf = await decodeFileAudio(state, maxSeconds, onStatus);
+    const buf = await decodeFileAudio(state, maxSeconds, onStatus, generation);
+    assertBeepDetectActive(generation);
     const targetRate = 8000;
     const raw = downsample(monoFromBuffer(buf), buf.sampleRate, targetRate);
     const peaks = findBeepPeaks(raw, targetRate, { minSeparationSec: 0.3, cutoffHz: 1300 });
@@ -3748,6 +3910,8 @@ async function detectBeepsInClip(id, onStatus) {
 async function autoMarkElapsedFromBeeps() {
   const status = $('elapsedStatus');
   const btn = $('elapsedDetectBeeps');
+  const cancelBtn = $('elapsedCancelBeeps');
+  if (beepDetectActive) return;
   if (!states.a?.file && !states.b?.file) {
     if (status) status.textContent = 'Import at least one clip with shot-timer audio first.';
     return;
@@ -3758,10 +3922,13 @@ async function autoMarkElapsedFromBeeps() {
   }
   const source = $('elapsedBeepSource')?.value || 'auto';
   const oldLabel = btn ? btn.textContent : '';
+  const generation = ++beepDetectGeneration;
+  beepDetectActive = true;
   if (btn) {
     btn.disabled = true;
     btn.textContent = 'Detecting…';
   }
+  if (cancelBtn) cancelBtn.hidden = false;
   try {
     const ids = source === 'a' || source === 'b'
       ? [source]
@@ -3770,6 +3937,7 @@ async function autoMarkElapsedFromBeeps() {
 
     const results = [];
     for (const id of ids) {
+      assertBeepDetectActive(generation);
       // Release sibling buffer while decoding large files (same iPhone-safe pattern as Auto-sync).
       const other = id === 'a' ? 'b' : 'a';
       const saved = states[other]?.buffer || null;
@@ -3780,8 +3948,10 @@ async function autoMarkElapsedFromBeeps() {
       await yieldToBrowser(40);
       try {
         results.push(await detectBeepsInClip(id, msg => {
-          if (status) status.textContent = msg;
-        }));
+          if (status && beepDetectActive && generation === beepDetectGeneration) {
+            status.textContent = msg;
+          }
+        }, generation));
       } finally {
         if (saved && saved.byteLength) {
           states[other].buffer = saved;
@@ -3798,6 +3968,7 @@ async function autoMarkElapsedFromBeeps() {
       }
       await yieldToBrowser(80);
     }
+    assertBeepDetectActive(generation);
 
     results.sort((a, b) => {
       const aOk = a.peaks.length >= 2 ? 1 : 0;
@@ -3840,13 +4011,28 @@ async function autoMarkElapsedFromBeeps() {
         ' peaks). Timer range set — scrub to verify.';
     }
   } catch (e) {
-    if (status) status.textContent = 'Beep detect failed: ' + (e.message || e);
+    const msg = String(e && e.message ? e.message : e);
+    if (status) {
+      status.textContent = /cancelled/i.test(msg)
+        ? 'Beep detect cancelled.'
+        : ('Beep detect failed: ' + msg);
+    }
   } finally {
+    if (generation === beepDetectGeneration) beepDetectActive = false;
     if (btn) {
       btn.disabled = false;
-      btn.textContent = oldLabel || 'Auto from shot-timer beeps';
+      btn.textContent = oldLabel || 'Detect beeps';
     }
+    if (cancelBtn) cancelBtn.hidden = true;
   }
+}
+
+function cancelBeepDetect() {
+  if (!beepDetectActive) return;
+  beepDetectGeneration++;
+  beepDetectActive = false;
+  const status = $('elapsedStatus');
+  if (status) status.textContent = 'Cancelling beep detect…';
 }
 
 async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
@@ -4074,9 +4260,32 @@ document.addEventListener('visibilitychange', () => {
     if (status) status.textContent = 'Safari left this page — export will likely cancel. Return now.';
     if (banner) banner.textContent = 'Return to this screen now — export is about to cancel.';
   } else {
-    if (banner) banner.textContent = 'Keep Safari open — leaving this screen cancels the export.';
+    if (banner) banner.textContent = 'Keep Safari open and awake — leaving this screen cancels the export.';
     requestExportWakeLock();
   }
+});
+
+function showExportRetry(reason) {
+  const row = $('exportRetryRow');
+  const status = $('exportStatus');
+  if (status) {
+    status.textContent = reason + ' Keep Safari open and awake, then tap Retry export.';
+  }
+  if (row) row.hidden = false;
+  setToolPanel('panelExport');
+}
+function hideExportRetry() {
+  const row = $('exportRetryRow');
+  if (row) row.hidden = true;
+}
+$('exportRetry')?.addEventListener('click', () => {
+  hideExportRetry();
+  $('export')?.click();
+});
+$('exportDismissFail')?.addEventListener('click', () => {
+  hideExportRetry();
+  const status = $('exportStatus');
+  if (status) status.textContent = 'Export cancelled. You can try again anytime.';
 });
 
 $('export').onclick = async () => {
@@ -4086,6 +4295,7 @@ $('export').onclick = async () => {
   const dockPct = $('exportDockPct');
   const dockEta = $('exportDockEta');
   const banner = $('exportLiveBanner');
+  hideExportRetry();
   $('saveToLibrary').hidden = true;
   lastExportBlob = null;
   lastExportMeta = null;
@@ -4162,13 +4372,14 @@ $('export').onclick = async () => {
   if (dockProgress) dockProgress.value = 0;
   if (dockPct) dockPct.textContent = '0%';
   if (dockEta) dockEta.textContent = formatEta(Math.max(0, rangeEnd - rangeStart));
-  if (banner) banner.textContent = 'Keep Safari open — leaving this screen cancels the export.';
+  if (banner) banner.textContent = 'Keep Safari open and awake — leaving this screen cancels the export.';
   setExportDockMode('busy');
   setToolPanel('panelExport');
   await requestExportWakeLock();
+  let interruptedByBackground = false;
 
   try {
-    status.textContent = 'Preparing export… keep this screen visible.';
+    status.textContent = 'Preparing export… keep this screen visible and the phone awake.';
     va.pause();
     vb.pause();
     if (audioIndexes.length) {
@@ -4223,7 +4434,11 @@ $('export').onclick = async () => {
         if (dockEta) dockEta.textContent = formatEta(remain);
         status.textContent = document.hidden
           ? 'Safari left this page — export will likely cancel. Return now.'
-          : ('Exporting ' + pctLabel + ' · ' + formatEta(remain) + ' left. Keep Safari open.');
+          : ('Exporting ' + pctLabel + ' · ' + formatEta(remain) +
+            ' left. Keep Safari open and the phone awake.');
+        if (banner && !document.hidden && Math.floor(pct * 10) !== Math.floor((pct - 0.001) * 10)) {
+          banner.textContent = 'Still exporting (' + pctLabel + ') — keep this screen visible.';
+        }
         raf = requestAnimationFrame(frame);
       } catch (e) {
         failed = true;
@@ -4240,6 +4455,7 @@ $('export').onclick = async () => {
       // Leaving the page usually kills MediaRecorder on iPhone; fail fast with a clear message.
       if (document.hidden && performance.now() - start > 2500) {
         failed = true;
+        interruptedByBackground = true;
         if (rec.state !== 'inactive') rec.stop();
       }
     }, 500);
@@ -4249,7 +4465,13 @@ $('export').onclick = async () => {
       setExportDockMode('idle');
       return;
     }
-    if (failed || !chunks.length) throw Error('Export interrupted or empty. Keep the page visible.');
+    if (failed || !chunks.length) {
+      throw Error(
+        interruptedByBackground
+          ? 'Export stopped because Safari left this page.'
+          : 'Export interrupted or empty. Keep the page visible.'
+      );
+    }
     const type = rec.mimeType || chunks[0].type || 'video/webm';
     const blob = new Blob(chunks, { type });
     if (exportUrl) URL.revokeObjectURL(exportUrl);
@@ -4288,8 +4510,10 @@ $('export').onclick = async () => {
           : ((saveErr.message || saveErr) + ' You can still download or tap Save.'));
     }
   } catch (e) {
-    status.textContent = 'Export failed: ' + e.message;
+    const msg = e && e.message ? e.message : String(e);
+    status.textContent = 'Export failed: ' + msg;
     setExportDockMode('idle');
+    showExportRetry(msg);
   } finally {
     cancelAnimationFrame(raf);
     clearInterval(timer);
