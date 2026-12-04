@@ -384,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p data-build="v065-playfix">Split-screen editor · v0.65</p>
+    <p data-build="v066-isolate-blend">Split-screen editor · v0.66</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -442,6 +442,7 @@ progress{width:100%;margin-top:8px}
       <label id="audioBlendWrap" hidden style="margin:8px 0 0">Mix balance
         <input id="audioBlend" type="range" min="0" max="100" value="50">
         <span id="audioBlendLabel" style="display:block;margin-top:4px;font-size:12px;color:var(--muted)">Equal Top / Bottom</span>
+        <span id="audioBlendHint" style="display:block;margin-top:6px;font-size:12px;color:var(--muted);line-height:1.35"></span>
       </label>
       <div class="timeline-wrap">
         <div class="timeline-track" aria-hidden="true"><div class="timeline-trim" id="timelineTrim"></div></div>
@@ -1424,7 +1425,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.65 diagnostic',
+    'ScopeCam Editor v0.66 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value + ( $('audio').value === 'blend' ? (' blend=' + ($('audioBlend')?.value || '50')) : ''),
     'Element mute/paused: A muted=' + va.muted + ' paused=' + va.paused + ' | B muted=' + vb.muted + ' paused=' + vb.paused,
@@ -1464,7 +1465,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.65-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.66-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2789,53 +2790,78 @@ function isLikelyIOS() {
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
-/** Preview/playback mute policy — keep this simple so Play/Pause always works. */
+/**
+ * Dual-audio blend (v0.58) is what broke iPhone Play/Pause: Safari will pause a
+ * second unmuted <video>, and createMediaElementSource permanently hijacks element
+ * audio. Keep Top/Bottom/Muted on the old v0.57 mute path. Blend is isolated:
+ * never unmute both on iOS while both are playing.
+ */
+function applySimpleElementMute(mode) {
+  ordered().forEach((v, i) => {
+    if (mode === 'none') v.muted = true;
+    else v.muted = mode !== (i === 0 ? 'a' : 'b');
+    v.volume = 1;
+  });
+}
+
+function applyBlendPreviewMute(blend) {
+  const vols = blendVolumes(blend);
+  const top = ordered()[0];
+  const bottom = ordered()[1];
+  if (isLikelyIOS()) {
+    // Never unmute both. Prefer Web Audio gains when the graph exists; otherwise
+    // audible preview from the louder side only (same as Top/Bottom-only safety).
+    top.volume = 1;
+    bottom.volume = 1;
+    if (audioGains) {
+      top.muted = true;
+      bottom.muted = true;
+      return;
+    }
+    const preferTop = blend <= 50;
+    top.muted = !preferTop;
+    bottom.muted = preferTop;
+    top.volume = preferTop ? Math.max(0.25, vols.top) : 1;
+    bottom.volume = preferTop ? 1 : Math.max(0.25, vols.bot);
+    return;
+  }
+  // Desktop can unmute both for a true blend preview.
+  top.muted = false;
+  bottom.muted = false;
+  top.volume = vols.top;
+  bottom.volume = vols.bot;
+}
+
 function audioMode() {
   const mode = $('audio').value;
   const blend = audioBlendValue();
-  const vols = blendVolumes(blend);
   updateAudioBlendLabel();
-  // After an export, Web Audio owns speaker output via GainNodes.
-  if (audioGains) applyExportAudioGains(mode, blend);
+  updateBlendHint();
 
-  const top = ordered()[0];
-  const bottom = ordered()[1];
-  if (mode === 'none') {
-    va.muted = true;
-    vb.muted = true;
-    va.volume = 1;
-    vb.volume = 1;
-    return;
+  // After MediaElementSource exists, speaker levels come from GainNodes.
+  // Still apply element mutes below — do NOT unmute both on iOS for the graph.
+  if (audioGains) {
+    applyExportAudioGains(mode, blend);
+    try { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) {}
   }
+
   if (mode === 'blend') {
-    // Prefer element volumes for preview. On iOS, unmuting both can pause one video;
-    // keep both muted for decode and let Web Audio gains carry sound when available.
-    if (isLikelyIOS()) {
-      top.muted = true;
-      bottom.muted = true;
-      top.volume = 1;
-      bottom.volume = 1;
-      if (!audioGains) {
-        // No graph yet: audible preview from the louder side only.
-        const preferTop = blend <= 50;
-        top.muted = !preferTop;
-        bottom.muted = preferTop;
-        top.volume = preferTop ? Math.max(0.25, vols.top) : 1;
-        bottom.volume = preferTop ? 1 : Math.max(0.25, vols.bot);
-      }
-      return;
-    }
-    top.muted = false;
-    bottom.muted = false;
-    top.volume = vols.top;
-    bottom.volume = vols.bot;
+    applyBlendPreviewMute(blend);
     return;
   }
-  // Top-only / Bottom-only: one unmuted is always safe on iOS.
-  top.muted = mode !== 'a';
-  bottom.muted = mode !== 'b';
-  top.volume = 1;
-  bottom.volume = 1;
+  // Exact v0.57 behavior for Top only / Bottom only / Both muted.
+  applySimpleElementMute(mode);
+}
+
+function updateBlendHint() {
+  const hint = $('audioBlendHint');
+  if (!hint) return;
+  const mode = $('audio')?.value;
+  hint.hidden = mode !== 'blend';
+  if (mode !== 'blend') return;
+  hint.textContent = isLikelyIOS()
+    ? 'iPhone tip: blend mixes both tracks on export. Preview plays the louder side so both videos can stay in sync.'
+    : 'Blend mixes Top + Bottom. Drag the balance toward the side you want louder.';
 }
 
 async function ensureVideosPlayingForExport() {
@@ -2846,8 +2872,25 @@ async function ensureVideosPlayingForExport() {
     }
   }
 }
+
+async function armBlendAudioGraphFromGesture() {
+  // Creating MediaElementSource during the select change gesture keeps iOS happy.
+  // Only do this for blend — Top/Bottom-only should keep normal element audio until export.
+  if ($('audio')?.value !== 'blend') return;
+  if (audioGains) return;
+  try {
+    ensureExportAudioGraph();
+    if (audioCtx) await audioCtx.resume();
+    applyExportAudioGains('blend', audioBlendValue());
+    applyBlendPreviewMute(audioBlendValue());
+  } catch (e) {
+    console.warn('blend audio graph deferred', e);
+  }
+}
+
 $('audio').onchange = () => {
   try { audioMode(); } catch (e) { console.warn(e); }
+  armBlendAudioGraphFromGesture();
   persistEditSettings();
 };
 $('audioBlend')?.addEventListener('input', () => {
@@ -2903,6 +2946,9 @@ $('masterPlay').onclick = async () => {
     const t = projectTime(va) >= d - 0.05 ? 0 : Math.min(Math.max(0, projectTime(va)), d);
     try { seekProject(t); } catch (e) {}
     // 3) Apply chosen audio mode AFTER both are playing muted.
+    try {
+      if (audioCtx && audioCtx.state === 'suspended') await audioCtx.resume();
+    } catch (e) {}
     try { audioMode(); } catch (e) {}
     // 4) If applying audio mode paused one (iOS dual-unmute), force muted dual play then re-apply safer policy.
     if ((!va.ended && va.paused) || (!vb.ended && vb.paused)) {
