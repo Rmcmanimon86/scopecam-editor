@@ -3490,19 +3490,27 @@ function findBeepPeaks(samples, sampleRate, opts = {}) {
   const p97 = sorted[Math.floor(sorted.length * 0.97)] || 0;
   const threshold = Math.max(0.015, p50 * 7, p90 * 1.35, p97 * 0.55);
 
-  const peaks = [];
-  for (let k = 1; k < frames.length - 1; k++) {
+  // Prefer beep onsets (rising edge), not the loudest sample mid-beep.
+  const onsets = [];
+  for (let k = 1; k < frames.length; k++) {
+    const prev = frames[k - 1];
     const cur = frames[k];
-    if (cur.rms < threshold) continue;
-    if (cur.rms < frames[k - 1].rms || cur.rms < frames[k + 1].rms) continue;
-    if (!peaks.length || (cur.i - peaks[peaks.length - 1].i) >= minSep) {
-      peaks.push(cur);
-    } else if (cur.rms > peaks[peaks.length - 1].rms) {
-      peaks[peaks.length - 1] = cur;
+    if (!(prev.rms < threshold && cur.rms >= threshold)) continue;
+    // Look ahead a few frames for peak strength of this beep.
+    let peakRms = cur.rms;
+    for (let n = k; n < Math.min(frames.length, k + 12); n++) {
+      if (frames[n].rms > peakRms) peakRms = frames[n].rms;
+      if (frames[n].rms < threshold * 0.6 && n > k + 1) break;
+    }
+    const onset = { i: cur.i, rms: peakRms };
+    if (!onsets.length || (onset.i - onsets[onsets.length - 1].i) >= minSep) {
+      onsets.push(onset);
+    } else if (onset.rms > onsets[onsets.length - 1].rms) {
+      onsets[onsets.length - 1] = onset;
     }
   }
 
-  return peaks.map(p => ({
+  return onsets.map(p => ({
     time: p.i / sampleRate,
     rms: p.rms,
     score: p.rms / Math.max(1e-6, p50)
