@@ -356,7 +356,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.54</p>
+    <p>Split-screen editor · v0.55</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -567,7 +567,7 @@ progress{width:100%;margin-top:8px}
 
   <section id="panelText" class="tool-panel" data-tool-panel hidden>
     <h2>Text & overlays</h2>
-    <p class="panel-lead">Titles, elapsed timer, fields, and captions.</p>
+    <p class="panel-lead">Captions, elapsed timer, titles, and fields.</p>
     <div id="overlayControls">
       <label style="background:rgba(125,186,149,.12);padding:12px;border-radius:8px;font-weight:700;color:var(--text)"><input type="checkbox" id="ovOn"> Enable overlays</label>
       <p id="ovStatus" role="status">Overlays disabled</p>
@@ -578,34 +578,7 @@ progress{width:100%;margin-top:8px}
           <option value="bottom">Bottom</option>
         </select>
       </label>
-      <fieldset>
-        <legend>Elapsed timer</legend>
-        <label><input type="checkbox" id="elapsedOn" checked> Show elapsed timer in panel</label>
-        <label>Label <input type="text" id="elapsedLabel" maxlength="24" value="Elapsed"></label>
-        <label>Start point (SS:th)
-          <input id="elapsedStart" type="text" inputmode="decimal" placeholder="00:00" value="00:00" autocomplete="off">
-        </label>
-        <label>End point (SS:th)
-          <input id="elapsedEnd" type="text" inputmode="decimal" placeholder="00:00" value="00:00" autocomplete="off">
-        </label>
-        <div class="panel-actions">
-          <button type="button" class="secondary" id="elapsedMarkStart">Mark start at playhead</button>
-          <button type="button" class="secondary" id="elapsedMarkEnd">Mark end at playhead</button>
-          <button type="button" class="ghost" id="elapsedResetRange">Reset range</button>
-        </div>
-        <label>Beep detect source
-          <select id="elapsedBeepSource">
-            <option value="auto" selected>Auto (loudest beeps)</option>
-            <option value="a">Top clip</option>
-            <option value="b">Bottom clip</option>
-          </select>
-        </label>
-        <div class="panel-actions">
-          <button type="button" id="elapsedDetectBeeps">Auto from shot-timer beeps</button>
-        </div>
-        <p id="elapsedStatus" role="status">Timer counts from start → end. Before start it stays hidden; after end it freezes on the final time. Auto-detect listens for sharp beeps (shot timer / stopwatch).</p>
-      </fieldset>
-      <fieldset>
+      <fieldset id="timedCaptionsPanel">
         <legend>Timed captions</legend>
         <label>Caption <input type="text" id="captionText" maxlength="100"></label>
         <label>Start (seconds) <input type="number" id="captionStart" min="0" step="0.1" value="0"></label>
@@ -624,6 +597,36 @@ progress{width:100%;margin-top:8px}
         </details>
       </fieldset>
       <fieldset>
+        <legend>Elapsed timer</legend>
+        <label><input type="checkbox" id="elapsedOn" checked> Show elapsed timer in panel</label>
+        <label>Label <input type="text" id="elapsedLabel" maxlength="24" value="Elapsed"></label>
+        <label>Start point (SS:th)
+          <input id="elapsedStart" type="text" inputmode="decimal" placeholder="00:00" value="00:00" autocomplete="off">
+        </label>
+        <label>End point (SS:th)
+          <input id="elapsedEnd" type="text" inputmode="decimal" placeholder="00:00" value="00:00" autocomplete="off">
+        </label>
+        <div class="panel-actions">
+          <button type="button" class="secondary" id="elapsedMarkStart">Mark start at playhead</button>
+          <button type="button" class="secondary" id="elapsedMarkEnd">Mark end at playhead</button>
+          <button type="button" class="ghost" id="elapsedResetRange">Reset range</button>
+        </div>
+        <details class="advanced">
+          <summary>Auto from shot-timer beeps</summary>
+          <label>Beep detect source
+            <select id="elapsedBeepSource">
+              <option value="auto" selected>Auto (loudest beeps)</option>
+              <option value="a">Top clip</option>
+              <option value="b">Bottom clip</option>
+            </select>
+          </label>
+          <div class="panel-actions">
+            <button type="button" id="elapsedDetectBeeps">Detect beeps</button>
+          </div>
+        </details>
+        <p id="elapsedStatus" role="status">Timer counts from start → end. Before start it stays hidden; after end it freezes on the final time.</p>
+      </fieldset>
+      <fieldset>
         <legend>Title</legend>
         <label><input type="checkbox" id="ov_title_on"> Show title</label>
         <label>Text <input type="text" id="ov_title_text" maxlength="80" value="" placeholder="Title"></label>
@@ -637,36 +640,18 @@ progress{width:100%;margin-top:8px}
         <legend>Field 1</legend>
         <label><input type="checkbox" id="ov_one_on"> Show field 1</label>
         <label>Label <input type="text" id="ov_one_label" maxlength="24" value="" placeholder="Label"></label>
-        <label>Content type
-          <select id="ov_one_type">
-            <option value="static">Static text</option>
-            <option value="elapsed">Elapsed video time</option>
-          </select>
-        </label>
         <label>Text <input type="text" id="ov_one_text" maxlength="80" value="" placeholder="Text"></label>
       </fieldset>
       <fieldset>
         <legend>Field 2</legend>
         <label><input type="checkbox" id="ov_two_on"> Show field 2</label>
         <label>Label <input type="text" id="ov_two_label" maxlength="24" value="" placeholder="Label"></label>
-        <label>Content type
-          <select id="ov_two_type">
-            <option value="static">Static text</option>
-            <option value="elapsed">Elapsed video time</option>
-          </select>
-        </label>
         <label>Text <input type="text" id="ov_two_text" maxlength="80" value="" placeholder="Text"></label>
       </fieldset>
       <fieldset>
         <legend>Field 3</legend>
         <label><input type="checkbox" id="ov_three_on"> Show field 3</label>
         <label>Label <input type="text" id="ov_three_label" maxlength="24" value="" placeholder="Label"></label>
-        <label>Content type
-          <select id="ov_three_type">
-            <option value="static">Static text</option>
-            <option value="elapsed">Elapsed video time</option>
-          </select>
-        </label>
         <label>Text <input type="text" id="ov_three_text" maxlength="80" value="" placeholder="Text"></label>
       </fieldset>
       <details class="advanced">
@@ -1388,7 +1373,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.54 diagnostic',
+    'ScopeCam Editor v0.55 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1425,7 +1410,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.54-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.55-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2250,7 +2235,7 @@ function overlaySettings() {
     on: $('ov_' + k + '_on').checked,
     text: $('ov_' + k + '_text').value,
     label: $('ov_' + k + '_label')?.value || '',
-    type: $('ov_' + k + '_type')?.value || 'static'
+    type: 'static'
   });
   const [elapsedStart, elapsedEnd] = elapsedRange();
   return {
@@ -2290,11 +2275,10 @@ function drawOverlay(ctx, w, h, split, o, t = 0) {
   ctx.scale(w / 540, h / 960);
   const rows = [];
   if (o.title.on && o.title.text.trim()) rows.push({ key: 'title', text: o.title.text, h: 30 * o.height });
-  // Standalone elapsed timer (preferred). Legacy field-type "elapsed" still works
-  // using the same start/end range so old projects keep counting correctly.
+  // Standalone elapsed timer only — fields are static text.
   const timerText = o.elapsed?.on
     ? elapsedTimerText(t, o.elapsed.start, o.elapsed.end)
-    : formatElapsed(Math.max(0, t - (o.elapsed?.start ?? o.trimStart ?? 0)));
+    : null;
   const fields = [];
   if (o.elapsed?.on && timerText != null) {
     fields.push({
@@ -2306,14 +2290,6 @@ function drawOverlay(ctx, w, h, split, o, t = 0) {
   }
   o.fields.forEach(f => {
     if (!f.on) return;
-    if (f.type === 'elapsed') {
-      // Avoid duplicating the standalone timer if a field is still set to elapsed.
-      if (o.elapsed?.on) return;
-      const legacy = elapsedTimerText(t, o.elapsed?.start ?? o.trimStart ?? 0, o.elapsed?.end ?? (o.trimStart + 1e9));
-      if (legacy == null) return;
-      fields.push({ ...f, text: legacy });
-      return;
-    }
     if (f.label.trim() || f.text.trim()) fields.push(f);
   });
   if (fields.length) rows.push({ key: 'fields', h: 62 * o.height });
@@ -4287,9 +4263,9 @@ const EDIT_FIELD_IDS = [
   'ovFont', 'ovStroke', 'ovWidth', 'ovHeight', 'ovCorner', 'ovSeparate', 'ovIndependent',
   'ov_title_on', 'ov_title_text',
   'ov_subtitle_on', 'ov_subtitle_text',
-  'ov_one_on', 'ov_one_label', 'ov_one_type', 'ov_one_text',
-  'ov_two_on', 'ov_two_label', 'ov_two_type', 'ov_two_text',
-  'ov_three_on', 'ov_three_label', 'ov_three_type', 'ov_three_text',
+  'ov_one_on', 'ov_one_label', 'ov_one_text',
+  'ov_two_on', 'ov_two_label', 'ov_two_text',
+  'ov_three_on', 'ov_three_label', 'ov_three_text',
   'ov_title_x', 'ov_title_y', 'ov_fields_x', 'ov_fields_y', 'ov_subtitle_x', 'ov_subtitle_y',
   'captionVisible', 'captionX', 'captionY'
 ];
@@ -4350,6 +4326,19 @@ function restoreEditSettings() {
   suppressEditPersist = true;
   try {
     applyEditFieldValues(data.fields || {});
+    // Migrate legacy "Elapsed video time" field types → standalone elapsed timer.
+    const legacyFields = data.fields || {};
+    let hadLegacyElapsed = false;
+    ['ov_one', 'ov_two', 'ov_three'].forEach(prefix => {
+      if (legacyFields[prefix + '_type'] === 'elapsed') {
+        hadLegacyElapsed = true;
+        const onEl = $(prefix + '_on');
+        if (onEl) onEl.checked = false;
+      }
+    });
+    if (hadLegacyElapsed && $('elapsedOn') && legacyFields.elapsedOn !== false) {
+      $('elapsedOn').checked = true;
+    }
     // Normalize elapsed inputs to SS:th after restore (supports older decimal saves).
     const startEl = $('elapsedStart');
     const endEl = $('elapsedEnd');
