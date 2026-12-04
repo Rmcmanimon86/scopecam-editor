@@ -384,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.60</p>
+    <p>Split-screen editor · v0.61</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -1423,7 +1423,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.60 diagnostic',
+    'ScopeCam Editor v0.61 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1460,7 +1460,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.60-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.61-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -4443,6 +4443,40 @@ $('exportDismissFail')?.addEventListener('click', () => {
   if (status) status.textContent = 'Export cancelled. You can try again anytime.';
 });
 
+function effectiveExportSplit() {
+  const topPane = ordered()[0]?.parentElement;
+  const bottomPane = ordered()[1]?.parentElement;
+  const topH = topPane ? topPane.getBoundingClientRect().height : 0;
+  const botH = bottomPane ? bottomPane.getBoundingClientRect().height : 0;
+  const total = topH + botH;
+  if (total > 1) {
+    const measured = topH / total;
+    if (Number.isFinite(measured) && measured > 0.05 && measured < 0.95) return measured;
+  }
+  return splitRatio();
+}
+
+async function waitForRenderableVideo(v, label, timeoutMs = 7000) {
+  if (v && v.videoWidth > 0 && v.videoHeight > 0 && v.readyState >= 2) return;
+  await new Promise((resolve, reject) => {
+    let done = false;
+    const finish = fn => () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      events.forEach(ev => v.removeEventListener(ev, onEvent));
+      fn();
+    };
+    const onEvent = finish(() => {
+      if (v.videoWidth > 0 && v.videoHeight > 0 && v.readyState >= 2) resolve();
+      else reject(new Error(label + ' video has no decodable frame yet.'));
+    });
+    const timer = setTimeout(finish(() => reject(new Error(label + ' video timed out waiting for a frame.'))), timeoutMs);
+    const events = ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'resize', 'timeupdate'];
+    events.forEach(ev => v.addEventListener(ev, onEvent));
+  });
+}
+
 $('export').onclick = async () => {
   if (exporting) return;
   const status = $('exportStatus'), progress = $('exportProgress'), link = $('downloadExport');
@@ -4469,7 +4503,7 @@ $('export').onclick = async () => {
   }
   const mode = $('audio').value;
   const blend = audioBlendValue();
-  const split = splitRatio();
+  const split = effectiveExportSplit();
   const fits = [framing(0), framing(1)];
   const videos = ordered();
   const wantAudio = mode !== 'none';
@@ -4480,8 +4514,11 @@ $('export').onclick = async () => {
   const controls = [...document.querySelectorAll('input,select,button')].filter(x => x.id !== 'cancelExport');
   const old = controls.map(x => x.disabled);
 
-  const draw = (v, y, h, fit) => {
+  const draw = (v, y, h, fit, label) => {
     const w = canvas.width;
+    if (!(v && v.videoWidth > 0 && v.videoHeight > 0 && v.readyState >= 2)) {
+      throw new Error(label + ' video is not frame-ready for export.');
+    }
     const scale = (fit.fit === 'cover' ? Math.max : Math.min)(w / v.videoWidth, h / v.videoHeight) * fit.z;
     const dw = v.videoWidth * scale, dh = v.videoHeight * scale;
     ctx.save();
@@ -4494,8 +4531,8 @@ $('export').onclick = async () => {
   const paint = () => {
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    draw(videos[0], 0, canvas.height * split, fits[0]);
-    draw(videos[1], canvas.height * split, canvas.height * (1 - split), fits[1]);
+    draw(videos[0], 0, canvas.height * split, fits[0], 'Top');
+    draw(videos[1], canvas.height * split, canvas.height * (1 - split), fits[1], 'Bottom');
     drawOverlay(ctx, canvas.width, canvas.height, split, overlay, projectTime(va));
   };
   const seek = v => new Promise((resolve, reject) => {
@@ -4546,6 +4583,10 @@ $('export').onclick = async () => {
       applyExportAudioGains('none', 50);
     }
     await Promise.all([seek(va), seek(vb)]);
+    const topVideo = videos[0];
+    const bottomVideo = videos[1];
+    await waitForRenderableVideo(topVideo, 'Top');
+    await waitForRenderableVideo(bottomVideo, 'Bottom');
     paint();
     stream = canvas.captureStream(30);
     if (dest) dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
@@ -4662,7 +4703,7 @@ $('export').onclick = async () => {
     }
   } catch (e) {
     const msg = e && e.message ? e.message : String(e);
-    status.textContent = 'Export failed: ' + msg;
+    status.textContent = 'Export failed: ' + msg + ' If one pane is missing, tap Play once in preview, then Retry export.';
     setExportDockMode('idle');
     showExportRetry(msg);
   } finally {
