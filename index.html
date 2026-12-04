@@ -356,7 +356,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.51</p>
+    <p>Split-screen editor · v0.52</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -593,7 +593,17 @@ progress{width:100%;margin-top:8px}
           <button type="button" class="secondary" id="elapsedMarkEnd">Mark end at playhead</button>
           <button type="button" class="ghost" id="elapsedResetRange">Reset range</button>
         </div>
-        <p id="elapsedStatus" role="status">Timer counts from start → end. Before start it stays hidden; after end it freezes on the final time.</p>
+        <label>Beep detect source
+          <select id="elapsedBeepSource">
+            <option value="auto" selected>Auto (loudest beeps)</option>
+            <option value="a">Top clip</option>
+            <option value="b">Bottom clip</option>
+          </select>
+        </label>
+        <div class="panel-actions">
+          <button type="button" id="elapsedDetectBeeps">Auto from shot-timer beeps</button>
+        </div>
+        <p id="elapsedStatus" role="status">Timer counts from start → end. Before start it stays hidden; after end it freezes on the final time. Auto-detect listens for sharp beeps (shot timer / stopwatch).</p>
       </fieldset>
       <fieldset>
         <legend>Timed captions</legend>
@@ -1378,7 +1388,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.51 diagnostic',
+    'ScopeCam Editor v0.52 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1415,7 +1425,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.51-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.52-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2435,6 +2445,8 @@ $('elapsedResetRange')?.addEventListener('click', () => {
   refreshOverlay();
   persistEditSettings();
 });
+$('elapsedDetectBeeps')?.addEventListener('click', () => { autoMarkElapsedFromBeeps(); });
+$('elapsedBeepSource')?.addEventListener('change', () => persistEditSettings());
 ['elapsedOn', 'elapsedLabel', 'elapsedStart', 'elapsedEnd'].forEach(id => {
   $(id)?.addEventListener('input', () => {
     updateElapsedStatus();
@@ -3434,6 +3446,196 @@ async function envelopeFromClip(fileState, windowSeconds, onStatus, label) {
   return { env, raw, duration, energy, targetRate };
 }
 
+/** One-pole high-pass to emphasize shot-timer / stopwatch beeps over voice rumble. */
+function highpassEmphasis(samples, sampleRate, cutoffHz = 1200) {
+  const rc = 1 / (2 * Math.PI * cutoffHz);
+  const dt = 1 / sampleRate;
+  const alpha = rc / (rc + dt);
+  const out = new Float32Array(samples.length);
+  let prevX = 0;
+  let prevY = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const x = samples[i];
+    const y = alpha * (prevY + x - prevX);
+    out[i] = y;
+    prevX = x;
+    prevY = y;
+  }
+  return out;
+}
+
+/**
+ * Find sharp high-frequency beeps (shot timer / stopwatch style).
+ * Returns peak times in the clip's media timeline (seconds).
+ */
+function findBeepPeaks(samples, sampleRate, opts = {}) {
+  const hop = Math.max(1, Math.floor(sampleRate * 0.005));
+  const win = Math.max(hop, Math.floor(sampleRate * 0.018));
+  const minSep = Math.floor((opts.minSeparationSec || 0.28) * sampleRate);
+  const emphasized = highpassEmphasis(samples, sampleRate, opts.cutoffHz || 1200);
+  const frames = [];
+  for (let i = 0; i + win < emphasized.length; i += hop) {
+    let e = 0;
+    for (let j = 0; j < win; j++) {
+      const s = emphasized[i + j];
+      e += s * s;
+    }
+    frames.push({ i, rms: Math.sqrt(e / win) });
+  }
+  if (frames.length < 8) return [];
+
+  const sorted = frames.map(f => f.rms).slice().sort((a, b) => a - b);
+  const p50 = sorted[Math.floor(sorted.length * 0.5)] || 0;
+  const p90 = sorted[Math.floor(sorted.length * 0.9)] || 0;
+  const p97 = sorted[Math.floor(sorted.length * 0.97)] || 0;
+  const threshold = Math.max(0.015, p50 * 7, p90 * 1.35, p97 * 0.55);
+
+  const peaks = [];
+  for (let k = 1; k < frames.length - 1; k++) {
+    const cur = frames[k];
+    if (cur.rms < threshold) continue;
+    if (cur.rms < frames[k - 1].rms || cur.rms < frames[k + 1].rms) continue;
+    if (!peaks.length || (cur.i - peaks[peaks.length - 1].i) >= minSep) {
+      peaks.push(cur);
+    } else if (cur.rms > peaks[peaks.length - 1].rms) {
+      peaks[peaks.length - 1] = cur;
+    }
+  }
+
+  return peaks.map(p => ({
+    time: p.i / sampleRate,
+    rms: p.rms,
+    score: p.rms / Math.max(1e-6, p50)
+  }));
+}
+
+function clipMediaOffset(id) {
+  return id === 'a' ? offsetA : offsetB;
+}
+
+function mediaTimeToProjectTime(id, mediaTime) {
+  return Math.max(0, mediaTime - clipMediaOffset(id));
+}
+
+async function detectBeepsInClip(id, onStatus) {
+  const label = id === 'a' ? 'Top' : 'Bottom';
+  const state = states[id];
+  if (!state?.file) throw new Error(label + ' clip is missing.');
+  if (onStatus) onStatus('Listening for beeps in ' + label + '…');
+  // Analyze enough of the clip for a full stage (most shot timers finish well under 3 min).
+  const maxSeconds = Math.min(240, Math.max(30, (Number.isFinite(state.duration) ? state.duration : 90) + 2));
+  const buf = await decodeFileAudio(state, maxSeconds, onStatus);
+  const targetRate = 8000;
+  const raw = downsample(monoFromBuffer(buf), buf.sampleRate, targetRate);
+  const peaks = findBeepPeaks(raw, targetRate, { minSeparationSec: 0.3, cutoffHz: 1300 });
+  const clarity = peaks.length
+    ? peaks.slice(0, 4).reduce((s, p) => s + p.score, 0) / Math.min(4, peaks.length)
+    : 0;
+  return {
+    id,
+    label,
+    peaks,
+    clarity,
+    duration: buf.duration
+  };
+}
+
+async function autoMarkElapsedFromBeeps() {
+  const status = $('elapsedStatus');
+  const btn = $('elapsedDetectBeeps');
+  if (!states.a?.file && !states.b?.file) {
+    if (status) status.textContent = 'Import at least one clip with shot-timer audio first.';
+    return;
+  }
+  if (typeof exportingSafe === 'function' && exportingSafe()) {
+    if (status) status.textContent = 'Finish or cancel export before beep detect.';
+    return;
+  }
+  const source = $('elapsedBeepSource')?.value || 'auto';
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Detecting…';
+  }
+  try {
+    const ids = source === 'a' || source === 'b'
+      ? [source]
+      : ['a', 'b'].filter(id => states[id]?.file);
+    if (!ids.length) throw new Error('No clips available to analyze.');
+
+    const results = [];
+    for (const id of ids) {
+      // Release sibling buffer while decoding large files (same iPhone-safe pattern as Auto-sync).
+      const other = id === 'a' ? 'b' : 'a';
+      const saved = states[other]?.buffer || null;
+      if (saved) {
+        states[other].buffer = null;
+        states[other].bufferPromise = null;
+      }
+      await yieldToBrowser(40);
+      try {
+        results.push(await detectBeepsInClip(id, msg => {
+          if (status) status.textContent = msg;
+        }));
+      } finally {
+        if (saved && saved.byteLength) {
+          states[other].buffer = saved;
+          states[other].bufferPromise = Promise.resolve(saved);
+        }
+      }
+      await yieldToBrowser(80);
+    }
+
+    results.sort((a, b) => {
+      const aOk = a.peaks.length >= 2 ? 1 : 0;
+      const bOk = b.peaks.length >= 2 ? 1 : 0;
+      if (aOk !== bOk) return bOk - aOk;
+      return b.clarity - a.clarity;
+    });
+    const best = results[0];
+    if (!best || best.peaks.length < 2) {
+      const found = results.map(r => r.label + ':' + r.peaks.length).join(', ');
+      throw new Error(
+        'Need at least two clear beeps (start + stop). Found ' + (found || 'none') +
+        '. Try the other clip, or mark start/end manually.'
+      );
+    }
+
+    const startMedia = best.peaks[0].time;
+    const endMedia = best.peaks[1].time;
+    let startProj = mediaTimeToProjectTime(best.id, startMedia);
+    let endProj = mediaTimeToProjectTime(best.id, endMedia);
+    const d = duration();
+    if (d > 0) {
+      startProj = Math.max(0, Math.min(startProj, Math.max(0, d - 0.1)));
+      endProj = Math.max(startProj + 0.1, Math.min(endProj, d));
+    } else if (endProj <= startProj) {
+      endProj = startProj + 0.1;
+    }
+
+    $('elapsedOn').checked = true;
+    $('elapsedStart').value = startProj.toFixed(2);
+    $('elapsedEnd').value = endProj.toFixed(2);
+    updateElapsedStatus();
+    refreshOverlay();
+    persistEditSettings();
+
+    if (status) {
+      status.textContent =
+        'Beeps found on ' + best.label + ': start ' + startProj.toFixed(2) +
+        's, end ' + endProj.toFixed(2) + 's (' + best.peaks.length +
+        ' peaks). Timer range set — scrub to verify.';
+    }
+  } catch (e) {
+    if (status) status.textContent = 'Beep detect failed: ' + (e.message || e);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = oldLabel || 'Auto from shot-timer beeps';
+    }
+  }
+}
+
 async function findAudioOffsets(stateA, stateB, windowSeconds, onStatus) {
   // Never park into IndexedDB. Temporarily drop the other clip's ArrayBuffer so Safari
   // is less likely to reload the tab, but keep both Blobs/URLs so previews can return.
@@ -3936,7 +4138,7 @@ const EDIT_FIELD_IDS = [
   'audio', 'resolution', 'layout', 'fitA', 'fitB',
   'zoomA', 'zoomB', 'xA', 'xB', 'yA', 'yB',
   'offsetA', 'offsetB', 'trimStart', 'trimEnd',
-  'elapsedOn', 'elapsedLabel', 'elapsedStart', 'elapsedEnd',
+  'elapsedOn', 'elapsedLabel', 'elapsedStart', 'elapsedEnd', 'elapsedBeepSource',
   'ovOn', 'ovPlace', 'ovBorder', 'ovText', 'ovOpacity',
   'ovFont', 'ovStroke', 'ovWidth', 'ovHeight', 'ovCorner', 'ovSeparate', 'ovIndependent',
   'ov_title_on', 'ov_title_text',
