@@ -384,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.59</p>
+    <p>Split-screen editor · v0.60</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -1423,7 +1423,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.59 diagnostic',
+    'ScopeCam Editor v0.60 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1460,7 +1460,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.59-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.60-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2198,8 +2198,19 @@ function applyLayoutPreset(id) {
   updateElapsedStatus();
   persistEditSettings();
 }
+function splitRatio() {
+  const layoutEl = $('layout');
+  const raw = Number(layoutEl?.value);
+  // Guard against corrupt/empty saved values collapsing one pane to 0%.
+  if (!Number.isFinite(raw) || raw < 10 || raw > 90) {
+    if (layoutEl) layoutEl.value = '50';
+    return 0.5;
+  }
+  return raw / 100;
+}
+
 function layout() {
-  const n = Number($('layout').value);
+  const n = Math.round(splitRatio() * 100);
   ordered().forEach((v, i) => {
     const p = panes[i], f = framing(i);
     if (v.parentNode !== p) p.append(v);
@@ -2524,7 +2535,7 @@ function drawOverlay(ctx, w, h, split, o, t = 0) {
 function refreshOverlay() {
   const c = overlayPreview.getContext('2d');
   c.clearRect(0, 0, 540, 960);
-  drawOverlay(c, 540, 960, Number($('layout').value) / 100, overlaySettings(), projectTime(va));
+  drawOverlay(c, 540, 960, splitRatio(), overlaySettings(), projectTime(va));
   const ovOn = $('ovOn').checked;
   const capOn = $('captionVisible')?.checked && captions.length;
   const elOn = $('elapsedOn')?.checked;
@@ -4458,7 +4469,7 @@ $('export').onclick = async () => {
   }
   const mode = $('audio').value;
   const blend = audioBlendValue();
-  const split = Number($('layout').value) / 100;
+  const split = splitRatio();
   const fits = [framing(0), framing(1)];
   const videos = ordered();
   const wantAudio = mode !== 'none';
