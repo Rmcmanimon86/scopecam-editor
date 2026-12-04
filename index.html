@@ -356,7 +356,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.52</p>
+    <p>Split-screen editor · v0.53</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -582,11 +582,11 @@ progress{width:100%;margin-top:8px}
         <legend>Elapsed timer</legend>
         <label><input type="checkbox" id="elapsedOn" checked> Show elapsed timer in panel</label>
         <label>Label <input type="text" id="elapsedLabel" maxlength="24" value="Elapsed"></label>
-        <label>Start point (seconds)
-          <input id="elapsedStart" type="number" min="0" step="0.01" value="0">
+        <label>Start point (SS:th)
+          <input id="elapsedStart" type="text" inputmode="decimal" placeholder="00:00" value="00:00" autocomplete="off">
         </label>
-        <label>End point (seconds)
-          <input id="elapsedEnd" type="number" min="0" step="0.01" value="0">
+        <label>End point (SS:th)
+          <input id="elapsedEnd" type="text" inputmode="decimal" placeholder="00:00" value="00:00" autocomplete="off">
         </label>
         <div class="panel-actions">
           <button type="button" class="secondary" id="elapsedMarkStart">Mark start at playhead</button>
@@ -625,49 +625,49 @@ progress{width:100%;margin-top:8px}
       </fieldset>
       <fieldset>
         <legend>Title</legend>
-        <label><input type="checkbox" id="ov_title_on" checked> Show title</label>
-        <label>Text <input type="text" id="ov_title_text" maxlength="80" value="Event title"></label>
+        <label><input type="checkbox" id="ov_title_on"> Show title</label>
+        <label>Text <input type="text" id="ov_title_text" maxlength="80" value="" placeholder="Title"></label>
       </fieldset>
       <fieldset>
         <legend>Subtitle</legend>
-        <label><input type="checkbox" id="ov_subtitle_on" checked> Show subtitle</label>
-        <label>Text <input type="text" id="ov_subtitle_text" maxlength="80" value=""></label>
+        <label><input type="checkbox" id="ov_subtitle_on"> Show subtitle</label>
+        <label>Text <input type="text" id="ov_subtitle_text" maxlength="80" value="" placeholder="Subtitle"></label>
       </fieldset>
       <fieldset>
         <legend>Field 1</legend>
-        <label><input type="checkbox" id="ov_one_on" checked> Show field 1</label>
-        <label>Label <input type="text" id="ov_one_label" maxlength="24" value="Field 1"></label>
+        <label><input type="checkbox" id="ov_one_on"> Show field 1</label>
+        <label>Label <input type="text" id="ov_one_label" maxlength="24" value="" placeholder="Label"></label>
         <label>Content type
           <select id="ov_one_type">
             <option value="static">Static text</option>
             <option value="elapsed">Elapsed video time</option>
           </select>
         </label>
-        <label>Text <input type="text" id="ov_one_text" maxlength="80" value=""></label>
+        <label>Text <input type="text" id="ov_one_text" maxlength="80" value="" placeholder="Text"></label>
       </fieldset>
       <fieldset>
         <legend>Field 2</legend>
-        <label><input type="checkbox" id="ov_two_on" checked> Show field 2</label>
-        <label>Label <input type="text" id="ov_two_label" maxlength="24" value="Field 2"></label>
+        <label><input type="checkbox" id="ov_two_on"> Show field 2</label>
+        <label>Label <input type="text" id="ov_two_label" maxlength="24" value="" placeholder="Label"></label>
         <label>Content type
           <select id="ov_two_type">
             <option value="static">Static text</option>
             <option value="elapsed">Elapsed video time</option>
           </select>
         </label>
-        <label>Text <input type="text" id="ov_two_text" maxlength="80" value=""></label>
+        <label>Text <input type="text" id="ov_two_text" maxlength="80" value="" placeholder="Text"></label>
       </fieldset>
       <fieldset>
         <legend>Field 3</legend>
-        <label><input type="checkbox" id="ov_three_on" checked> Show field 3</label>
-        <label>Label <input type="text" id="ov_three_label" maxlength="24" value="Field 3"></label>
+        <label><input type="checkbox" id="ov_three_on"> Show field 3</label>
+        <label>Label <input type="text" id="ov_three_label" maxlength="24" value="" placeholder="Label"></label>
         <label>Content type
           <select id="ov_three_type">
             <option value="static">Static text</option>
             <option value="elapsed">Elapsed video time</option>
           </select>
         </label>
-        <label>Text <input type="text" id="ov_three_text" maxlength="80" value=""></label>
+        <label>Text <input type="text" id="ov_three_text" maxlength="80" value="" placeholder="Text"></label>
       </fieldset>
       <details class="advanced">
         <summary>More styling</summary>
@@ -1388,7 +1388,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.52 diagnostic',
+    'ScopeCam Editor v0.53 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1425,7 +1425,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.52-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.53-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2199,10 +2199,26 @@ function formatElapsed(seconds) {
   return String(whole).padStart(2, '0') + ':' + String(hundredths).padStart(2, '0');
 }
 
+/** Parse "12:34" (SS:th) or plain seconds into a number. */
+function parseElapsedInput(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw) return 0;
+  if (/^\d+(\.\d+)?$/.test(raw)) {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : NaN;
+  }
+  const m = raw.match(/^(\d+):([0-9]{1,2})$/);
+  if (!m) return NaN;
+  const whole = Number(m[1]);
+  const frac = Number(m[2].padEnd(2, '0').slice(0, 2));
+  if (!Number.isFinite(whole) || !Number.isFinite(frac) || frac > 99) return NaN;
+  return whole + frac / 100;
+}
+
 function elapsedRange() {
   const d = duration();
-  let start = Number($('elapsedStart')?.value);
-  let end = Number($('elapsedEnd')?.value);
+  let start = parseElapsedInput($('elapsedStart')?.value);
+  let end = parseElapsedInput($('elapsedEnd')?.value);
   if (!Number.isFinite(start) || start < 0) start = 0;
   if (!Number.isFinite(end) || end <= start) {
     end = d > start ? d : start + 0.1;
@@ -2224,8 +2240,8 @@ function updateElapsedStatus() {
   const [start, end] = elapsedRange();
   const span = Math.max(0, end - start);
   el.textContent = $('elapsedOn')?.checked
-    ? ('Counts ' + start.toFixed(2) + 's → ' + end.toFixed(2) + 's (span ' + span.toFixed(2) +
-      's). Hidden before start; freezes after end.')
+    ? ('Counts ' + formatElapsed(start) + ' → ' + formatElapsed(end) +
+      ' (span ' + formatElapsed(span) + '). Hidden before start; freezes after end.')
     : 'Elapsed timer hidden. Enable it to show SS:th in the overlay panel.';
 }
 
@@ -2423,13 +2439,16 @@ function setElapsedPoint(which) {
   const endEl = $('elapsedEnd');
   if (!startEl || !endEl) return;
   if (which === 'start') {
-    startEl.value = t.toFixed(2);
-    if (Number(endEl.value) <= t) {
+    startEl.value = formatElapsed(t);
+    const endVal = parseElapsedInput(endEl.value);
+    if (!Number.isFinite(endVal) || endVal <= t) {
       const d = duration();
-      endEl.value = (d > t ? d : t + 0.1).toFixed(2);
+      endEl.value = formatElapsed(d > t ? d : t + 0.1);
     }
   } else {
-    endEl.value = Math.max(t, Number(startEl.value) + 0.1).toFixed(2);
+    const startVal = parseElapsedInput(startEl.value);
+    const startSafe = Number.isFinite(startVal) ? startVal : 0;
+    endEl.value = formatElapsed(Math.max(t, startSafe + 0.1));
   }
   updateElapsedStatus();
   refreshOverlay();
@@ -2439,8 +2458,8 @@ $('elapsedMarkStart')?.addEventListener('click', () => setElapsedPoint('start'))
 $('elapsedMarkEnd')?.addEventListener('click', () => setElapsedPoint('end'));
 $('elapsedResetRange')?.addEventListener('click', () => {
   const d = duration();
-  $('elapsedStart').value = '0';
-  $('elapsedEnd').value = d > 0 ? d.toFixed(2) : '0';
+  $('elapsedStart').value = '00:00';
+  $('elapsedEnd').value = d > 0 ? formatElapsed(d) : '00:00';
   updateElapsedStatus();
   refreshOverlay();
   persistEditSettings();
@@ -2453,6 +2472,10 @@ $('elapsedBeepSource')?.addEventListener('change', () => persistEditSettings());
     refreshOverlay();
   });
   $(id)?.addEventListener('change', () => {
+    if (id === 'elapsedStart' || id === 'elapsedEnd') {
+      const parsed = parseElapsedInput($(id).value);
+      $(id).value = formatElapsed(Number.isFinite(parsed) ? parsed : 0);
+    }
     updateElapsedStatus();
     refreshOverlay();
     persistEditSettings();
@@ -3622,16 +3645,16 @@ async function autoMarkElapsedFromBeeps() {
     }
 
     $('elapsedOn').checked = true;
-    $('elapsedStart').value = startProj.toFixed(2);
-    $('elapsedEnd').value = endProj.toFixed(2);
+    $('elapsedStart').value = formatElapsed(startProj);
+    $('elapsedEnd').value = formatElapsed(endProj);
     updateElapsedStatus();
     refreshOverlay();
     persistEditSettings();
 
     if (status) {
       status.textContent =
-        'Beeps found on ' + best.label + ': start ' + startProj.toFixed(2) +
-        's, end ' + endProj.toFixed(2) + 's (' + best.peaks.length +
+        'Beeps found on ' + best.label + ': start ' + formatElapsed(startProj) +
+        ', end ' + formatElapsed(endProj) + ' (' + best.peaks.length +
         ' peaks). Timer range set — scrub to verify.';
     }
   } catch (e) {
@@ -4137,7 +4160,7 @@ for (const v of [va, vb]) {
 estimate();
 
 /* ---------- Remember edit settings (not video bytes) ---------- */
-const EDIT_STORE_KEY = 'scopecam-edit-v1';
+const EDIT_STORE_KEY = 'scopecam-edit-v2';
 let suppressEditPersist = false;
 let editSettingsRestored = false;
 let persistEditTimer = 0;
@@ -4167,7 +4190,7 @@ function collectEditSettings() {
     else fields[id] = el.value;
   }
   return {
-    v: 1,
+    v: 2,
     savedAt: Date.now(),
     offsetA,
     offsetB,
@@ -4210,10 +4233,21 @@ function restoreEditSettings() {
   if (!raw) return false;
   let data;
   try { data = JSON.parse(raw); } catch (e) { return false; }
-  if (!data || data.v !== 1) return false;
+  if (!data || (data.v !== 1 && data.v !== 2)) return false;
   suppressEditPersist = true;
   try {
     applyEditFieldValues(data.fields || {});
+    // Normalize elapsed inputs to SS:th after restore (supports older decimal saves).
+    const startEl = $('elapsedStart');
+    const endEl = $('elapsedEnd');
+    if (startEl) {
+      const s = parseElapsedInput(startEl.value);
+      startEl.value = formatElapsed(Number.isFinite(s) ? s : 0);
+    }
+    if (endEl) {
+      const e = parseElapsedInput(endEl.value);
+      endEl.value = formatElapsed(Number.isFinite(e) ? e : 0);
+    }
     offsetA = Number(data.offsetA) || 0;
     offsetB = Number(data.offsetB) || 0;
     $('offsetA').value = offsetA;
