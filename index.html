@@ -275,7 +275,7 @@ details.advanced[open] summary::before{content:'▾ '}
 .saved-meta{margin:0 0 8px;font-size:13px;color:var(--muted)}
 .saved-actions{display:flex;flex-wrap:wrap;gap:8px}
 #savedPreview{max-width:360px;margin:16px auto;aspect-ratio:9/16;object-fit:contain;display:block;width:100%;background:#000;border-radius:12px}
-#autoSyncStatus,#offsetStatus,#trimInfo,#exportStatus,#ovStatus,#captionStatus,#savedStatus,#status{min-height:1.2em;color:var(--muted);font-size:13px}
+#autoSyncStatus,#offsetStatus,#trimInfo,#exportStatus,#ovStatus,#captionStatus,#elapsedStatus,#savedStatus,#status{min-height:1.2em;color:var(--muted);font-size:13px}
 progress{width:100%;margin-top:8px}
 
 .onboarding{
@@ -356,7 +356,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p>Split-screen editor · v0.50</p>
+    <p>Split-screen editor · v0.51</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -567,7 +567,7 @@ progress{width:100%;margin-top:8px}
 
   <section id="panelText" class="tool-panel" data-tool-panel hidden>
     <h2>Text & overlays</h2>
-    <p class="panel-lead">Titles, fields, elapsed time, and captions.</p>
+    <p class="panel-lead">Titles, elapsed timer, fields, and captions.</p>
     <div id="overlayControls">
       <label style="background:rgba(125,186,149,.12);padding:12px;border-radius:8px;font-weight:700;color:var(--text)"><input type="checkbox" id="ovOn"> Enable overlays</label>
       <p id="ovStatus" role="status">Overlays disabled</p>
@@ -578,6 +578,23 @@ progress{width:100%;margin-top:8px}
           <option value="bottom">Bottom</option>
         </select>
       </label>
+      <fieldset>
+        <legend>Elapsed timer</legend>
+        <label><input type="checkbox" id="elapsedOn" checked> Show elapsed timer in panel</label>
+        <label>Label <input type="text" id="elapsedLabel" maxlength="24" value="Elapsed"></label>
+        <label>Start point (seconds)
+          <input id="elapsedStart" type="number" min="0" step="0.01" value="0">
+        </label>
+        <label>End point (seconds)
+          <input id="elapsedEnd" type="number" min="0" step="0.01" value="0">
+        </label>
+        <div class="panel-actions">
+          <button type="button" class="secondary" id="elapsedMarkStart">Mark start at playhead</button>
+          <button type="button" class="secondary" id="elapsedMarkEnd">Mark end at playhead</button>
+          <button type="button" class="ghost" id="elapsedResetRange">Reset range</button>
+        </div>
+        <p id="elapsedStatus" role="status">Timer counts from start → end. Before start it stays hidden; after end it freezes on the final time.</p>
+      </fieldset>
       <fieldset>
         <legend>Timed captions</legend>
         <label>Caption <input type="text" id="captionText" maxlength="100"></label>
@@ -1361,7 +1378,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.50 diagnostic',
+    'ScopeCam Editor v0.51 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value,
     'Swapped: ' + swapped,
@@ -1398,7 +1415,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.50-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.51-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -2172,6 +2189,36 @@ function formatElapsed(seconds) {
   return String(whole).padStart(2, '0') + ':' + String(hundredths).padStart(2, '0');
 }
 
+function elapsedRange() {
+  const d = duration();
+  let start = Number($('elapsedStart')?.value);
+  let end = Number($('elapsedEnd')?.value);
+  if (!Number.isFinite(start) || start < 0) start = 0;
+  if (!Number.isFinite(end) || end <= start) {
+    end = d > start ? d : start + 0.1;
+  }
+  return [start, end];
+}
+
+/** Elapsed display for the standalone timer (null = hidden). */
+function elapsedTimerText(projectT, start, end) {
+  if (!Number.isFinite(projectT)) return null;
+  if (projectT < start - 1e-4) return null;
+  const capped = Math.min(Math.max(projectT, start), end);
+  return formatElapsed(capped - start);
+}
+
+function updateElapsedStatus() {
+  const el = $('elapsedStatus');
+  if (!el) return;
+  const [start, end] = elapsedRange();
+  const span = Math.max(0, end - start);
+  el.textContent = $('elapsedOn')?.checked
+    ? ('Counts ' + start.toFixed(2) + 's → ' + end.toFixed(2) + 's (span ' + span.toFixed(2) +
+      's). Hidden before start; freezes after end.')
+    : 'Elapsed timer hidden. Enable it to show SS:th in the overlay panel.';
+}
+
 function overlaySettings() {
   const get = k => ({
     on: $('ov_' + k + '_on').checked,
@@ -2179,6 +2226,7 @@ function overlaySettings() {
     label: $('ov_' + k + '_label')?.value || '',
     type: $('ov_' + k + '_type')?.value || 'static'
   });
+  const [elapsedStart, elapsedEnd] = elapsedRange();
   return {
     on: $('ovOn').checked,
     place: $('ovPlace').value,
@@ -2188,6 +2236,12 @@ function overlaySettings() {
     title: get('title'),
     subtitle: get('subtitle'),
     fields: ['one', 'two', 'three'].map(get),
+    elapsed: {
+      on: !!$('elapsedOn')?.checked,
+      label: ($('elapsedLabel')?.value || 'Elapsed').trim() || 'Elapsed',
+      start: elapsedStart,
+      end: elapsedEnd
+    },
     font: +$('ovFont').value,
     stroke: +$('ovStroke').value,
     width: +$('ovWidth').value / 100,
@@ -2210,11 +2264,32 @@ function drawOverlay(ctx, w, h, split, o, t = 0) {
   ctx.scale(w / 540, h / 960);
   const rows = [];
   if (o.title.on && o.title.text.trim()) rows.push({ key: 'title', text: o.title.text, h: 30 * o.height });
-  const elapsed = Math.max(0, t - o.trimStart);
-  const timeText = formatElapsed(elapsed);
-  const fields = o.fields
-    .map(f => ({ ...f, text: f.type === 'elapsed' ? timeText : f.text }))
-    .filter(f => f.on && (f.type !== 'static' || f.label.trim() || f.text.trim()));
+  // Standalone elapsed timer (preferred). Legacy field-type "elapsed" still works
+  // using the same start/end range so old projects keep counting correctly.
+  const timerText = o.elapsed?.on
+    ? elapsedTimerText(t, o.elapsed.start, o.elapsed.end)
+    : formatElapsed(Math.max(0, t - (o.elapsed?.start ?? o.trimStart ?? 0)));
+  const fields = [];
+  if (o.elapsed?.on && timerText != null) {
+    fields.push({
+      on: true,
+      label: o.elapsed.label || 'Elapsed',
+      text: timerText,
+      type: 'elapsed'
+    });
+  }
+  o.fields.forEach(f => {
+    if (!f.on) return;
+    if (f.type === 'elapsed') {
+      // Avoid duplicating the standalone timer if a field is still set to elapsed.
+      if (o.elapsed?.on) return;
+      const legacy = elapsedTimerText(t, o.elapsed?.start ?? o.trimStart ?? 0, o.elapsed?.end ?? (o.trimStart + 1e9));
+      if (legacy == null) return;
+      fields.push({ ...f, text: legacy });
+      return;
+    }
+    if (f.label.trim() || f.text.trim()) fields.push(f);
+  });
   if (fields.length) rows.push({ key: 'fields', h: 62 * o.height });
   if (o.subtitle.on && o.subtitle.text.trim()) rows.push({ key: 'subtitle', text: o.subtitle.text, h: 30 * o.height });
   const total = rows.reduce((a, r) => a + r.h, 0) + 4 * Math.max(0, rows.length - 1);
@@ -2331,6 +2406,48 @@ $('captionReset').onclick = () => {
   $('captionY').value = 97;
   refreshOverlay();
 };
+
+function setElapsedPoint(which) {
+  const t = Math.max(0, projectTime(va));
+  const startEl = $('elapsedStart');
+  const endEl = $('elapsedEnd');
+  if (!startEl || !endEl) return;
+  if (which === 'start') {
+    startEl.value = t.toFixed(2);
+    if (Number(endEl.value) <= t) {
+      const d = duration();
+      endEl.value = (d > t ? d : t + 0.1).toFixed(2);
+    }
+  } else {
+    endEl.value = Math.max(t, Number(startEl.value) + 0.1).toFixed(2);
+  }
+  updateElapsedStatus();
+  refreshOverlay();
+  persistEditSettings();
+}
+$('elapsedMarkStart')?.addEventListener('click', () => setElapsedPoint('start'));
+$('elapsedMarkEnd')?.addEventListener('click', () => setElapsedPoint('end'));
+$('elapsedResetRange')?.addEventListener('click', () => {
+  const d = duration();
+  $('elapsedStart').value = '0';
+  $('elapsedEnd').value = d > 0 ? d.toFixed(2) : '0';
+  updateElapsedStatus();
+  refreshOverlay();
+  persistEditSettings();
+});
+['elapsedOn', 'elapsedLabel', 'elapsedStart', 'elapsedEnd'].forEach(id => {
+  $(id)?.addEventListener('input', () => {
+    updateElapsedStatus();
+    refreshOverlay();
+  });
+  $(id)?.addEventListener('change', () => {
+    updateElapsedStatus();
+    refreshOverlay();
+    persistEditSettings();
+  });
+});
+updateElapsedStatus();
+
 $('ovReset').onclick = () => {
   for (const [k, v] of Object.entries({
     ovFont: 1, ovStroke: 3, ovWidth: 93, ovHeight: 1, ovCorner: 9, ovSeparate: 0,
@@ -3819,6 +3936,7 @@ const EDIT_FIELD_IDS = [
   'audio', 'resolution', 'layout', 'fitA', 'fitB',
   'zoomA', 'zoomB', 'xA', 'xB', 'yA', 'yB',
   'offsetA', 'offsetB', 'trimStart', 'trimEnd',
+  'elapsedOn', 'elapsedLabel', 'elapsedStart', 'elapsedEnd',
   'ovOn', 'ovPlace', 'ovBorder', 'ovText', 'ovOpacity',
   'ovFont', 'ovStroke', 'ovWidth', 'ovHeight', 'ovCorner', 'ovSeparate', 'ovIndependent',
   'ov_title_on', 'ov_title_text',
@@ -3909,6 +4027,7 @@ function restoreEditSettings() {
     audioMode();
     updateTrim();
     estimate();
+    updateElapsedStatus();
     refreshOverlay();
     updateOnboarding();
     editSettingsRestored = true;
