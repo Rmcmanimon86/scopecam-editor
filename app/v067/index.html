@@ -5197,6 +5197,8 @@ function restoreEditSettings() {
     return false;
   } finally {
     suppressEditPersist = false;
+    // Rewrite localStorage without old overlay copy/captions.
+    try { persistEditSettings(); } catch (e) {}
   }
 }
 
