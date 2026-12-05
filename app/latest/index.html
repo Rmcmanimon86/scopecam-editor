@@ -384,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p data-build="v066-isolate-blend">Split-screen editor · v0.66</p>
+    <p data-build="v067-empty-text">Split-screen editor · v0.67</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -1425,7 +1425,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.66 diagnostic',
+    'ScopeCam Editor v0.67 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value + ( $('audio').value === 'blend' ? (' blend=' + ($('audioBlend')?.value || '50')) : ''),
     'Element mute/paused: A muted=' + va.muted + ' paused=' + va.paused + ' | B muted=' + vb.muted + ' paused=' + vb.paused,
@@ -1465,7 +1465,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.66-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.67-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -5036,21 +5036,54 @@ let suppressEditPersist = false;
 let editSettingsRestored = false;
 let persistEditTimer = 0;
 
+/** Technical edit prefs (safe to remember across visits). */
 const EDIT_FIELD_IDS = [
   'audio', 'audioBlend', 'resolution', 'layout', 'fitA', 'fitB',
   'zoomA', 'zoomB', 'xA', 'xB', 'yA', 'yB',
   'offsetA', 'offsetB', 'trimStart', 'trimEnd',
-  'elapsedOn', 'elapsedLabel', 'elapsedStart', 'elapsedEnd', 'elapsedBeepSource',
-  'ovOn', 'ovPlace', 'ovBorder', 'ovText', 'ovOpacity',
+  'elapsedOn', 'elapsedStart', 'elapsedEnd', 'elapsedBeepSource',
+  'ovPlace', 'ovBorder', 'ovText', 'ovOpacity',
   'ovFont', 'ovStroke', 'ovWidth', 'ovHeight', 'ovCorner', 'ovSeparate', 'ovIndependent',
-  'ov_title_on', 'ov_title_text',
-  'ov_subtitle_on', 'ov_subtitle_text',
-  'ov_one_on', 'ov_one_label', 'ov_one_text',
-  'ov_two_on', 'ov_two_label', 'ov_two_text',
-  'ov_three_on', 'ov_three_label', 'ov_three_text',
   'ov_title_x', 'ov_title_y', 'ov_fields_x', 'ov_fields_y', 'ov_subtitle_x', 'ov_subtitle_y',
   'captionVisible', 'captionX', 'captionY'
 ];
+
+/**
+ * User-authored text / overlay content. Always start empty on a fresh open —
+ * do not restore these from localStorage (finished-product default).
+ */
+const CONTENT_TEXT_IDS = [
+  'elapsedLabel',
+  'ov_title_text', 'ov_subtitle_text',
+  'ov_one_label', 'ov_one_text',
+  'ov_two_label', 'ov_two_text',
+  'ov_three_label', 'ov_three_text',
+  'captionText'
+];
+const CONTENT_TOGGLE_IDS = [
+  'ovOn',
+  'ov_title_on', 'ov_subtitle_on',
+  'ov_one_on', 'ov_two_on', 'ov_three_on'
+];
+
+function resetContentTextDefaults() {
+  CONTENT_TEXT_IDS.forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    if (id === 'elapsedLabel') el.value = 'Elapsed';
+    else el.value = '';
+  });
+  CONTENT_TOGGLE_IDS.forEach(id => {
+    const el = $(id);
+    if (el) el.checked = false;
+  });
+  if ($('captionStart')) $('captionStart').value = '00:00';
+  if ($('captionEnd')) $('captionEnd').value = '00:30';
+  captions.length = 0;
+  editingCaptionIndex = null;
+  try { renderCaptions(); } catch (e) {}
+  try { refreshOverlay(); } catch (e) {}
+}
 
 function collectEditSettings() {
   const fields = {};
@@ -5061,7 +5094,7 @@ function collectEditSettings() {
     else fields[id] = el.value;
   }
   return {
-    v: 2,
+    v: 3,
     savedAt: Date.now(),
     offsetA,
     offsetB,
@@ -5071,7 +5104,8 @@ function collectEditSettings() {
     swapped: !!swapped,
     activeLayoutPreset: activeLayoutPreset || '',
     lastAutoSyncResult: lastAutoSyncResult || '',
-    captions: captions.map(c => ({ text: c.text, start: c.start, end: c.end })),
+    // Captions / overlay copy are intentionally not persisted across visits.
+    captions: [],
     fields
   };
 }
@@ -5090,7 +5124,10 @@ function persistEditSettings() {
 
 function applyEditFieldValues(fields) {
   if (!fields || typeof fields !== 'object') return;
+  const skip = new Set([...CONTENT_TEXT_IDS, ...CONTENT_TOGGLE_IDS]);
   for (const [id, value] of Object.entries(fields)) {
+    if (skip.has(id)) continue; // never revive overlay copy from an old save
+    if (!EDIT_FIELD_IDS.includes(id)) continue;
     const el = $(id);
     if (!el) continue;
     if (el.type === 'checkbox') el.checked = !!value;
@@ -5104,7 +5141,7 @@ function restoreEditSettings() {
   if (!raw) return false;
   let data;
   try { data = JSON.parse(raw); } catch (e) { return false; }
-  if (!data || (data.v !== 1 && data.v !== 2)) return false;
+  if (!data || (data.v !== 1 && data.v !== 2 && data.v !== 3)) return false;
   suppressEditPersist = true;
   try {
     applyEditFieldValues(data.fields || {});
@@ -5114,8 +5151,6 @@ function restoreEditSettings() {
     ['ov_one', 'ov_two', 'ov_three'].forEach(prefix => {
       if (legacyFields[prefix + '_type'] === 'elapsed') {
         hadLegacyElapsed = true;
-        const onEl = $(prefix + '_on');
-        if (onEl) onEl.checked = false;
       }
     });
     if (hadLegacyElapsed && $('elapsedOn') && legacyFields.elapsedOn !== false) {
@@ -5128,8 +5163,6 @@ function restoreEditSettings() {
       const n = parseElapsedInput(el.value);
       el.value = formatElapsed(Number.isFinite(n) ? n : 0);
     });
-    if (!$('captionStart')?.value) $('captionStart').value = '00:00';
-    if (!$('captionEnd')?.value) $('captionEnd').value = '00:30';
     offsetA = Number(data.offsetA) || 0;
     offsetB = Number(data.offsetB) || 0;
     $('offsetA').value = offsetA;
@@ -5140,15 +5173,8 @@ function restoreEditSettings() {
     swapped = !!data.swapped;
     setPresetPressed(data.activeLayoutPreset || '');
     lastAutoSyncResult = data.lastAutoSyncResult || sessionStorage.getItem('scopecam-last-autosync') || '';
-    captions.length = 0;
-    if (Array.isArray(data.captions)) {
-      data.captions.forEach(c => {
-        if (c && c.text && Number.isFinite(+c.start) && Number.isFinite(+c.end)) {
-          captions.push({ text: String(c.text), start: +c.start, end: +c.end });
-        }
-      });
-    }
-    renderCaptions();
+    // Fresh product default: no saved overlay copy / captions on open.
+    resetContentTextDefaults();
     layout();
     audioMode();
     updateTrim();
@@ -5159,11 +5185,11 @@ function restoreEditSettings() {
     editSettingsRestored = true;
     const syncStatus = $('autoSyncStatus');
     if (syncStatus && (offsetA || offsetB || lastAutoSyncResult)) {
-      syncStatus.textContent = 'Restored previous edit settings. Re-import clips if needed — sync/layout/overlays were kept.';
+      syncStatus.textContent = 'Restored previous sync/layout settings. Overlay text starts blank — re-import clips if needed.';
     }
     const transportEl = $('transport');
     if (transportEl && !(states.a?.file || states.b?.file)) {
-      transportEl.textContent = 'Edit settings restored. Re-import your clips to continue.';
+      transportEl.textContent = 'Edit settings restored (text overlays start empty). Re-import your clips to continue.';
     }
     return true;
   } catch (e) {
@@ -5186,8 +5212,7 @@ function clearEditSettings({ resetUi = false } = {}) {
     swapped = false;
     setPresetPressed('');
     lastAutoSyncResult = '';
-    captions.length = 0;
-    renderCaptions();
+    resetContentTextDefaults();
     updateTrim(true);
     layout();
     audioMode();
@@ -5250,7 +5275,8 @@ $('menuClearEdit').onclick = () => {
   try { localStorage.removeItem(EDIT_STORE_KEY); } catch (e) {}
 };
 
-restoreEditSettings();
+const hadSavedEdits = restoreEditSettings();
+if (!hadSavedEdits) resetContentTextDefaults();
 queueMicrotask(() => { maybeRestoreSession(); });
 </script>
 </body>
