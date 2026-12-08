@@ -23,3 +23,6 @@ Browser-based dual-camera editor for aligning two recordings of the same event i
 - Versioned snapshots stay under `/app/v0XX/` (e.g. `/app/v067/`)
 
 Open `index.html` locally or serve the folder over HTTP (required for some browsers to decode video/audio). Auto-sync demux loads `mp4box.min.js` from the same folder.
+
+## Friend pilot
+See [PILOT.md](./PILOT.md) for a copy/paste invite brief and the pre-invite punch list (Play / Auto-sync / Export first).
