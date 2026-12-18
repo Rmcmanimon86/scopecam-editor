@@ -384,7 +384,7 @@ progress{width:100%;margin-top:8px}
 <header class="app-header">
   <div class="brand">
     <h1>ScopeCam</h1>
-    <p data-build="v067-empty-text">Split-screen editor · v0.67</p>
+    <p data-build="v068-overlays-off">Split-screen editor · v0.68</p>
   </div>
   <div class="header-actions">
     <button type="button" class="ghost" id="menuButton" aria-haspopup="dialog" aria-controls="appMenu">Menu</button>
@@ -633,7 +633,7 @@ progress{width:100%;margin-top:8px}
           <button type="button" class="ghost" id="captionCancelEdit" hidden>Cancel edit</button>
           <button type="button" class="ghost" id="captionReset">Reset position</button>
         </div>
-        <label><input type="checkbox" id="captionVisible" checked> Show timed captions on preview</label>
+        <label><input type="checkbox" id="captionVisible"> Show timed captions on preview</label>
         <div id="captionList"></div>
         <p id="captionStatus" role="status"></p>
         <details class="advanced">
@@ -644,7 +644,7 @@ progress{width:100%;margin-top:8px}
       </fieldset>
       <fieldset>
         <legend>Elapsed timer</legend>
-        <label><input type="checkbox" id="elapsedOn" checked> Show elapsed timer in panel</label>
+        <label><input type="checkbox" id="elapsedOn"> Show elapsed timer in panel</label>
         <label>Label <input type="text" id="elapsedLabel" maxlength="24" value="Elapsed"></label>
         <label>Start point (SS:th)
           <input id="elapsedStart" type="text" inputmode="decimal" placeholder="00:00" value="00:00" autocomplete="off">
@@ -1425,7 +1425,7 @@ function clipDiag(id) {
 
 function report() {
   return [
-    'ScopeCam Editor v0.67 diagnostic',
+    'ScopeCam Editor v0.68 diagnostic',
     navigator.userAgent,
     'Audio mode: ' + $('audio').value + ( $('audio').value === 'blend' ? (' blend=' + ($('audioBlend')?.value || '50')) : ''),
     'Element mute/paused: A muted=' + va.muted + ' paused=' + va.paused + ' | B muted=' + vb.muted + ' paused=' + vb.paused,
@@ -1465,7 +1465,7 @@ $('save').onclick = () => {
   const u = URL.createObjectURL(new Blob([report()], { type: 'text/plain' }));
   const a = document.createElement('a');
   a.href = u;
-  a.download = 'ScopeCamEditor-v0.67-diagnostics.txt';
+  a.download = 'ScopeCamEditor-v0.68-diagnostics.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 30000);
 };
@@ -5041,11 +5041,11 @@ const EDIT_FIELD_IDS = [
   'audio', 'audioBlend', 'resolution', 'layout', 'fitA', 'fitB',
   'zoomA', 'zoomB', 'xA', 'xB', 'yA', 'yB',
   'offsetA', 'offsetB', 'trimStart', 'trimEnd',
-  'elapsedOn', 'elapsedStart', 'elapsedEnd', 'elapsedBeepSource',
+  'elapsedStart', 'elapsedEnd', 'elapsedBeepSource',
   'ovPlace', 'ovBorder', 'ovText', 'ovOpacity',
   'ovFont', 'ovStroke', 'ovWidth', 'ovHeight', 'ovCorner', 'ovSeparate', 'ovIndependent',
   'ov_title_x', 'ov_title_y', 'ov_fields_x', 'ov_fields_y', 'ov_subtitle_x', 'ov_subtitle_y',
-  'captionVisible', 'captionX', 'captionY'
+  'captionX', 'captionY'
 ];
 
 /**
@@ -5063,7 +5063,9 @@ const CONTENT_TEXT_IDS = [
 const CONTENT_TOGGLE_IDS = [
   'ovOn',
   'ov_title_on', 'ov_subtitle_on',
-  'ov_one_on', 'ov_two_on', 'ov_three_on'
+  'ov_one_on', 'ov_two_on', 'ov_three_on',
+  'elapsedOn',
+  'captionVisible'
 ];
 
 function resetContentTextDefaults() {
@@ -5082,6 +5084,7 @@ function resetContentTextDefaults() {
   captions.length = 0;
   editingCaptionIndex = null;
   try { renderCaptions(); } catch (e) {}
+  try { updateElapsedStatus(); } catch (e) {}
   try { refreshOverlay(); } catch (e) {}
 }
 
@@ -5153,8 +5156,10 @@ function restoreEditSettings() {
         hadLegacyElapsed = true;
       }
     });
-    if (hadLegacyElapsed && $('elapsedOn') && legacyFields.elapsedOn !== false) {
-      $('elapsedOn').checked = true;
+    // Legacy elapsed field-types used to auto-enable the timer; keep it off on open
+    // so users opt in. Timing values below can still restore.
+    if (hadLegacyElapsed) {
+      /* intentionally leave elapsedOn off */
     }
     // Normalize elapsed / caption inputs to SS:th after restore (supports older decimal saves).
     ['elapsedStart', 'elapsedEnd', 'captionStart', 'captionEnd'].forEach(id => {

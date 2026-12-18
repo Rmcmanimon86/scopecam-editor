@@ -3,7 +3,7 @@
 Web pilot first. App Store / Play Store later.
 
 Live app: https://rmcmanimon86.github.io/scopecam-editor/app/latest/  
-Confirm the header shows **v0.67** (or newer).
+Confirm the header shows **v0.68** (or newer).
 
 ---
 
@@ -17,7 +17,7 @@ A browser tool for lining up two phone videos of the same stage / timer run into
 **Link**  
 https://rmcmanimon86.github.io/scopecam-editor/app/latest/
 
-iPhone Safari only for this pilot. Confirm the header says **v0.67** (or newer). If you see an older version, hard-refresh or open in a Private tab.
+iPhone Safari only for this pilot. Confirm the header says **v0.68** (or newer). If you see an older version, hard-refresh or open in a Private tab.
 
 **What I’d love you to try**
 1. Film a short practice set with two phones (or one phone twice).
@@ -54,7 +54,7 @@ Fix or consciously accept these before a broader friend group.
 | **P0** | Export with both panes visible | A black/frozen top pane is the #1 trust killer from recent testing. | Export MP4 shows top + bottom for full trim range; Audio Top-only path works. |
 | **P1** | Keep-awake / fail UX | iPhone will background Safari; exports die silently without clear recovery. | Visible keep-awake reminder + retry path after fail; no mystery hang. |
 | **P1** | Audio mode guidance | Blend still confuses / destabilizes iPhone playback. | Default Top-only; blend labeled as advanced / export-oriented on iPhone. |
-| **P1** | First-run empty defaults | Old overlay text from a previous session looks like a bug. | Cold open: no overlay copy, captions empty, Enable overlays off (**shipped in v0.67**). |
+| **P1** | First-run empty defaults | Old overlay text from a previous session looks like a bug. | Cold open: no overlay copy, captions empty, Enable overlays off (**shipped in v0.68**). |
 | **P2** | Short onboarding strip | Friends won’t read a long README. | 3-step cue in-app: Import → Sync → Export, plus the Audio tip. |
 | **P2** | Feedback channel | You’ll learn nothing if reports are vague. | Ask for: device/iOS, clip lengths, which step failed, screenshot of status line. |
 | **Later** | App Store / Play wrapper | Not needed for pilot; Apple often rejects plain web shells. | Only after web loop is reliable for strangers + native extras justified. |
