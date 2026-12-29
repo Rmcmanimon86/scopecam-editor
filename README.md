@@ -11,6 +11,7 @@ Browser-based dual-camera editor for aligning two recordings of the same event i
   - Auto-sync analyzes only the cached buffers; never rewrites the file inputs; does not tear down players after sync (v0.29+); richer diagnostics in v0.30
   - **MP4/MOV AAC demux first** for large/iPhone containers (avoids a slow full-file decode that usually fails)
 - Shared timeline, framing, overlays
+- **Per-clip Look** — brightness, contrast, saturation, warmth, and tint for Video A and Video B (preview + export)
 - Elapsed overlay time as `SS:th` (seconds : tenths+hundredths)
 - **Saved exports library** (IndexedDB in this browser) with a dedicated Saved tab
 - Diagnostics on a separate tab
@@ -20,7 +21,7 @@ Browser-based dual-camera editor for aligning two recordings of the same event i
 ## Live URLs (GitHub Pages)
 - **Latest (bookmark this):** https://rmcmanimon86.github.io/scopecam-editor/
 - Same build mirror: https://rmcmanimon86.github.io/scopecam-editor/app/latest/
-- Versioned snapshots stay under `/app/v0XX/` (e.g. `/app/v069/`)
+- Versioned snapshots stay under `/app/v0XX/` (e.g. `/app/v070/`)
 
 Open `index.html` locally or serve the folder over HTTP (required for some browsers to decode video/audio). Auto-sync demux loads `mp4box.min.js` from the same folder.
 
